@@ -1,0 +1,26 @@
+*.log
+.env
+.DS_Store
+
+# Build output
+/bin/
+
+# Test artifacts
+coverage.out
+coverage.html
+*.test
+
+# Runtime data (SQLite lives in the mounted volume, never in the repo)
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Local editor/tooling
+.idea/
+.vscode/
+
+# Agent tooling: local to a machine, not part of the project
+.agents/
+.claude/
+skills-lock.json

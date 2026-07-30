@@ -1,0 +1,55 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # Unit gates everything: if the pure logic is broken, wiring results are noise.
+      # Compile the live tier without running it: it must not gate a PR, but a
+      # refactor that breaks it would otherwise go unnoticed until the nightly
+      # watchdog failed.
+      - name: Typecheck the live tier
+        run: go vet -tags=live ./...
+
+      - name: Unit tests
+        run: go test ./... -count=1
+
+      - name: E2E tests
+        run: go test -tags=e2e ./... -count=1
+
+      - name: Coverage (reported, not gated)
+        if: always()
+        run: |
+          go test ./... -coverprofile=coverage.out -count=1 >/dev/null 2>&1 || true
+          go tool cover -func=coverage.out | tail -20

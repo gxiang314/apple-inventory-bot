@@ -1,0 +1,137 @@
+name: Release
+
+# Tag-driven: pushing v0.1.0 builds and publishes that exact commit. Tests gate
+# the release, so a tag can never ship a binary the suite rejects.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)publish, e.g. v0.1.0"
+        required: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write # create the GitHub Release
+  packages: write # push to GHCR
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      # Only reachable vulnerabilities fail the gate; module-level advisories
+      # for code we never call (e.g. x/crypto/openpgp) do not block a release.
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Gofmt
+        run: |
+          unformatted=$(gofmt -l cmd/ internal/ acceptance/)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # Same gating order as the PR workflow: unit first, then e2e.
+      - name: Unit tests
+        run: go test ./... -count=1 -race
+
+      - name: E2E tests
+        run: go test -tags=e2e ./... -count=1
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: v
+        run: |
+          ref="${{ github.event.inputs.tag || github.ref_name }}"
+          ver="${ref#v}"
+          {
+            echo "tag=$ref"
+            echo "version=$ver"
+            echo "minor=$(echo "$ver" | cut -d. -f1-2)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Lowercase the image name
+        id: img
+        run: echo "name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # arm64 as well as amd64: self-hosted boxes running this are often a Pi or
+      # an Apple-silicon VM.
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            COMMIT=${{ github.sha }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:${{ steps.v.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:${{ steps.v.outputs.minor }}
+            ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Extract this version's changelog section
+        id: notes
+        run: |
+          # Everything between this version's heading and the next one.
+          awk -v ver="${{ steps.v.outputs.version }}" '
+            $0 ~ "^## \\[" ver "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "No CHANGELOG entry for ${{ steps.v.outputs.version }}" >&2
+            exit 1
+          fi
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "\`\`\`"
+            echo "docker pull ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:${{ steps.v.outputs.version }}"
+            echo "\`\`\`"
+          } >> release-notes.md
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          body_path: release-notes.md
+          draft: false
+          prerelease: ${{ startsWith(steps.v.outputs.version, '0.') }}

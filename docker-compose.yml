@@ -1,0 +1,30 @@
+services:
+  apple-inventory-bot:
+    container_name: apple-inventory-bot
+    # `docker compose pull && docker compose up -d` runs the released image;
+    # `docker compose up -d --build` builds from this checkout instead.
+    image: ghcr.io/gxiang314/apple-inventory-bot:latest
+    build:
+      context: ./
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - 17999:17999
+    env_file:
+      - .env
+    volumes:
+      # watch.yml and history.db both live here. On runtipi this is
+      # ${APP_DATA_DIR}/data — see README for the exact host path.
+      - ./data:/data
+    # The webhook is a public JSON parser, so a parser bug runs in this
+    # container: nothing here needs capabilities, privilege escalation, a
+    # writable rootfs (only /data and SQLite's temp space), or unbounded
+    # processes/memory.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m

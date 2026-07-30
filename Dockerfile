@@ -39,8 +39,17 @@ COPY --from=builder /usr/local/bin/app /usr/local/bin/app
 # Created and chowned BEFORE the VOLUME declaration: Docker snapshots the mount
 # point's contents and ownership at that instruction, so a chown afterwards is
 # discarded and the container starts with a root-owned /data it cannot write.
-RUN addgroup -g 10001 -S bot \
-    && adduser -u 10001 -S -G bot -h /home/bot bot \
+#
+# uid 1000, not something exotic: a bind mount replaces /data wholesale, so the
+# chown below only covers named volumes and `docker run` with no mount. For a
+# bind mount the *host* directory's owner is what counts, and this uid has to
+# match it or SQLite cannot create history.db — which surfaces as the
+# thoroughly misleading "unable to open database file: out of memory (14)"
+# (SQLITE_CANTOPEN). 1000 is the first non-system uid on every mainstream
+# distro, so it is what a host directory created by a normal user already has,
+# and what runtipi's ${APP_DATA_DIR} is owned by.
+RUN addgroup -g 1000 bot \
+    && adduser -u 1000 -G bot -h /home/bot -D bot \
     && mkdir -p /data \
     && chown -R bot:bot /data
 VOLUME /data

@@ -12,6 +12,13 @@ services:
       - 17999:17999
     env_file:
       - .env
+    # The image runs as uid 1000, but a bind mount keeps the *host* directory's
+    # owner, so that uid has to match whoever owns ./data or SQLite cannot
+    # create history.db — which Docker surfaces as the misleading "unable to
+    # open database file: out of memory (14)". Defaults suit the common case of
+    # ./data created by a normal user; override PUID/PGID in .env when it isn't
+    # (`id -u` / `id -g`), or chown ./data to match.
+    user: '${PUID:-1000}:${PGID:-1000}'
     volumes:
       # watch.yml and history.db both live here. On runtipi this is
       # ${APP_DATA_DIR}/data — see README for the exact host path.

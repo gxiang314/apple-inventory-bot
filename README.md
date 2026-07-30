@@ -195,6 +195,19 @@ you're developing, or there is no published image for your platform — use
 Check on it with `docker compose logs -f`, or open
 <http://localhost:17999/> for uptime and last-check status.
 
+Create `data/` yourself, as in the snippet above, rather than letting Docker
+create it on first start — Docker would make it root-owned, and the container
+does not run as root. A mismatch here shows up as a restart loop logging:
+
+```
+level=ERROR msg=fatal err="open /data/history.db: unable to open database file: out of memory (14)"
+```
+
+That is SQLite's `SQLITE_CANTOPEN` wearing a very misleading message: the
+problem is permissions on `data/`, never memory. The container runs as uid 1000
+by default; if `data/` belongs to someone else, either `sudo chown -R 1000:1000
+data` or set `PUID`/`PGID` in `.env` to its owner (`stat -c '%u %g' data`).
+
 ### runtipi
 
 Point the volume at the app's data directory:

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"strings"
@@ -51,6 +52,19 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
 	return &cfg, nil
+}
+
+// LoadOrEmpty is Load for startup: a watch.yml that does not exist is treated
+// exactly like an empty one — seed nothing, the database is the source of
+// truth — so a fresh /data volume boots instead of crash-looping. The bool
+// reports whether the file was missing so the caller can say so in the log;
+// every other failure, including a parse error, is still fatal.
+func LoadOrEmpty(path string) (*Config, bool, error) {
+	cfg, err := Load(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &Config{}, true, nil
+	}
+	return cfg, false, err
 }
 
 // normalize lowercases and trims the fields matched against Apple's own

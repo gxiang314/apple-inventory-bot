@@ -63,11 +63,15 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.Load(config.DefaultPath())
+	cfg, missing, err := config.LoadOrEmpty(config.DefaultPath())
 	if err != nil {
 		return err
 	}
-	log.Info("watch config loaded", "path", config.DefaultPath(), "rules", len(cfg.Watch))
+	if missing {
+		log.Warn("watch.yml not found, starting with no seed rules", "path", config.DefaultPath())
+	} else {
+		log.Info("watch config loaded", "path", config.DefaultPath(), "rules", len(cfg.Watch))
+	}
 
 	dbPath := env("DB_PATH", defaultDBPath)
 	st, err := store.Open(dbPath)

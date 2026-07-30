@@ -342,6 +342,53 @@ func TestLoadMissingFile(t *testing.T) {
 	}
 }
 
+func TestLoadOrEmpty(t *testing.T) {
+	t.Run("missing file boots with an empty config", func(t *testing.T) {
+		// Given a fresh /data volume with no watch.yml in it
+		path := filepath.Join(t.TempDir(), "watch.yml")
+
+		// When the startup loader runs
+		cfg, missing, err := LoadOrEmpty(path)
+
+		// Then it does not crash-loop: same result as an empty file
+		if err != nil {
+			t.Fatalf("a missing watch.yml must not be fatal, got: %v", err)
+		}
+		if !missing {
+			t.Error("missing should be reported so startup can log it")
+		}
+		if len(cfg.Watch) != 0 {
+			t.Errorf("want 0 rules, got %d", len(cfg.Watch))
+		}
+	})
+
+	t.Run("existing file loads normally", func(t *testing.T) {
+		path := writeTempYAML(t, "watch:\n  - name: \"a\"\n")
+
+		cfg, missing, err := LoadOrEmpty(path)
+		if err != nil {
+			t.Fatalf("LoadOrEmpty returned error: %v", err)
+		}
+		if missing {
+			t.Error("an existing file must not be reported missing")
+		}
+		if len(cfg.Watch) != 1 {
+			t.Errorf("want 1 rule, got %d", len(cfg.Watch))
+		}
+	})
+
+	t.Run("a broken file is still fatal", func(t *testing.T) {
+		// A parse error must not be mistaken for "no config": silently seeding
+		// nothing from a file the owner wrote is worse than refusing to start.
+		path := writeTempYAML(t, "watch: [\n")
+
+		_, _, err := LoadOrEmpty(path)
+		if err == nil {
+			t.Fatal("want an error for unparsable yaml, got nil")
+		}
+	})
+}
+
 func TestDefaultPath(t *testing.T) {
 	t.Run("falls back to the container default", func(t *testing.T) {
 		// Given WATCH_CONFIG is unset

@@ -55,6 +55,11 @@ change what it watches by messaging it.
 
 ### Fixed
 
+- A fresh deployment with an empty `/data` volume crash-looped on
+  `opening /data/watch.yml: no such file or directory`. A missing `watch.yml`
+  is now treated exactly like an empty one — the database is the source of
+  truth and the file only seeds it — so the bot starts with zero rules and
+  logs a warning instead of dying.
 - Memory backfill ran *after* filtering, so the roughly one third of tiles where
   Apple omits `tsMemorySize` could never match a rule naming memory.
 - HTTP status codes were never checked, so a 500 or a block page was parsed as an

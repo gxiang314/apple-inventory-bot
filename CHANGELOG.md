@@ -7,6 +7,29 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-07-30
+
+### Fixed
+
+- **Container could not write its own database.** On a host where `/data` was
+  not owned by uid 10001 — which is every host, since nothing creates that uid
+  — SQLite could not create `history.db` and the container restart-looped from
+  the first start. The image now runs as uid 1000, the first non-system uid on
+  mainstream distros and the owner of runtipi's `${APP_DATA_DIR}`, so a data
+  directory created by an ordinary user is writable without intervention.
+
+  The image's `chown` never covered this: a bind mount replaces `/data`
+  wholesale, so the host directory's owner is what decides. The failure is also
+  invisible on macOS, where Docker Desktop rewrites mount ownership to match the
+  container's uid.
+
+  SQLite reports this as `unable to open database file: out of memory (14)`.
+  That is `SQLITE_CANTOPEN` with a misleading message — the problem was never
+  memory.
+
+- Compose now takes `PUID`/`PGID` for hosts whose data directory belongs to
+  someone other than uid 1000.
+
 ## [0.1.0] - 2026-07-30
 
 First tagged release. The bot went from a single 353-line file that told you a
@@ -82,5 +105,6 @@ change what it watches by messaging it.
   `14 inch` rather than `macbookpro`, `14inch`), so the file users were told to
   copy matched nothing while parsing and validating perfectly.
 
-[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gxiang314/apple-inventory-bot/releases/tag/v0.1.0

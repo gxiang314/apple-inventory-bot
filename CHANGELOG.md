@@ -7,6 +7,32 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-07-30
+
+### Added
+
+- **Commands work without a public address.** The bot was webhook-only, so
+  changing rules by message required a domain, a reverse proxy and a
+  certificate. A self-hosted bot rarely has those: with `TELEGRAM_WEBHOOK_URL`
+  empty it registered no webhook, Telegram had nowhere to deliver `/watch` or
+  `/status`, and the bot sat silently while its logs said commands were enabled.
+
+  Leaving that variable empty now means the bot asks Telegram for commands over
+  a connection it opens itself. No domain, no port forwarding, no certificate,
+  nothing reachable from outside — the same outbound direction the alerts
+  already used. Setting the URL still selects the webhook and behaves as before.
+
+  This is also the smaller attack surface. A webhook is a public endpoint anyone
+  can POST to, which is why that path checks a shared secret; polling serves no
+  route at all, so there is nothing to reach. The secret is now required only
+  when a webhook URL is set.
+
+### Changed
+
+- The startup log names which transport is carrying commands, and the HTTP line
+  reports whether the webhook route is served rather than whether commands work
+  — the two are no longer the same question.
+
 ## [0.1.1] - 2026-07-30
 
 ### Fixed
@@ -105,6 +131,7 @@ change what it watches by messaging it.
   `14 inch` rather than `macbookpro`, `14inch`), so the file users were told to
   copy matched nothing while parsing and validating perfectly.
 
-[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gxiang314/apple-inventory-bot/releases/tag/v0.1.0

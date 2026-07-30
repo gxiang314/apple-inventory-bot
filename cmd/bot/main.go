@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -120,14 +121,39 @@ func run(log *slog.Logger) error {
 	if h != nil {
 		hookURL := strings.TrimSpace(os.Getenv("TELEGRAM_WEBHOOK_URL"))
 		secret := strings.TrimSpace(os.Getenv("TELEGRAM_WEBHOOK_SECRET"))
-		if err := tg.RegisterWebhook(ctx, log, hookURL, secret); err != nil {
-			return err
+		if hookURL != "" {
+			if err := tg.RegisterWebhook(ctx, log, hookURL, secret); err != nil {
+				return err
+			}
+		} else {
+			// No public address to be called back on, so ask for updates
+			// instead. This is what makes commands work on a self-hosted bot
+			// with no domain, no open port and no certificate.
+			go func() {
+				err := tg.Poll(ctx, log, func(ctx context.Context, raw json.RawMessage) {
+					var u webhook.Update
+					if err := json.Unmarshal(raw, &u); err != nil {
+						// Never the body: it carries message text.
+						log.Warn("poll: undecodable update", "err", err)
+						return
+					}
+					// Same authorization path as the webhook: being able to
+					// message the bot is not being its owner.
+					h.Dispatch(ctx, u)
+				})
+				if err != nil && ctx.Err() == nil {
+					log.Error("command polling stopped", "err", err)
+					stop() // commands are dead; do not look healthy
+				}
+			}()
 		}
 	}
 
 	srv := newServer(buildRouter(h, log))
 	go func() {
-		log.Info("http server listening", "addr", srv.Addr, "commands", h != nil)
+		// "commands" reports whether the WEBHOOK ROUTE is served, not whether
+		// commands work: they also work over polling, which registers no route.
+		log.Info("http server listening", "addr", srv.Addr, "webhook_route", h != nil && h.ServesHTTP())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)
 			stop() // a dead endpoint should not leave a half-running bot
@@ -226,7 +252,9 @@ func buildRouter(h *webhook.Handler, log *slog.Logger) *gin.Engine {
 			time.Since(start).Round(time.Second), version, commit)
 	})
 
-	if h != nil {
+	// ServesHTTP is false for a polling handler, which has no secret to check;
+	// registering the route anyway would authenticate every caller equally.
+	if h != nil && h.ServesHTTP() {
 		g.POST("/webhook/telegram", h.Handle)
 	}
 	return g

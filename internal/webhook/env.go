@@ -38,9 +38,13 @@ func FromEnv(ex Executor, sender Sender, log *slog.Logger) (*Handler, error) {
 	}
 
 	secret := strings.TrimSpace(os.Getenv("TELEGRAM_WEBHOOK_SECRET"))
+	// No public URL to be called on means updates have to be fetched instead,
+	// and a bot with no HTTP route to guard needs no secret to guard it.
+	polling := strings.TrimSpace(os.Getenv("TELEGRAM_WEBHOOK_URL")) == ""
 	h, err := New(Config{
 		Secret:   secret,
 		OwnerID:  ownerID,
+		Polling:  polling,
 		Executor: ex,
 		Sender:   sender,
 		Log:      log,
@@ -48,7 +52,11 @@ func FromEnv(ex Executor, sender Sender, log *slog.Logger) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A fingerprint, never the secret: enough to confirm which value is loaded.
-	log.Info("chat commands enabled", "owner", ownerID, "secret_fp", Fingerprint(secret))
+	if polling {
+		log.Info("chat commands enabled", "owner", ownerID, "transport", "polling")
+	} else {
+		// A fingerprint, never the secret: enough to confirm which value is loaded.
+		log.Info("chat commands enabled", "owner", ownerID, "transport", "webhook", "secret_fp", Fingerprint(secret))
+	}
 	return h, nil
 }

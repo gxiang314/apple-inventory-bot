@@ -94,11 +94,16 @@ type Sender interface {
 	Send(ctx context.Context, msg string) error
 }
 
-// Config is everything the handler needs. Both Secret and OwnerID are required:
-// see New.
+// Config is everything the handler needs. OwnerID is always required; Secret is
+// required unless Polling is set. See New.
 type Config struct {
-	Secret   string
-	OwnerID  int64
+	Secret  string
+	OwnerID int64
+	// Polling means updates arrive over a connection this bot opened to
+	// Telegram rather than through the public HTTP route, so there is no
+	// secret token to check and none is required. It does NOT relax the sender
+	// check: see Dispatch.
+	Polling  bool
 	Executor Executor
 	Sender   Sender
 	Log      *slog.Logger
@@ -128,13 +133,19 @@ func New(cfg Config) (*Handler, error) {
 	// layer strips it from the header in transit anyway, so an untrimmed secret
 	// could never match what arrives.
 	secret := strings.TrimSpace(cfg.Secret)
-	if secret == "" {
+	// Empty is allowed only when polling, where no HTTP route is served and
+	// there is therefore no secret comparison to get wrong. On the webhook path
+	// this still fails closed: a runtime `if got != want` with an empty want
+	// compares "" == "" for a request that sends no header at all.
+	if secret == "" && !cfg.Polling {
 		return nil, errors.New("webhook: TELEGRAM_WEBHOOK_SECRET is required to serve the command webhook")
 	}
 	// Telegram documents the secret as 1-256 characters of A-Z, a-z, 0-9, _ and
 	// - only. A secret outside that set is rejected by setWebhook, so the bot
 	// would start, look healthy, and never receive a single update. Failing here
-	// names the real problem instead.
+	// names the real problem instead. Still checked when polling: the value is
+	// unused there, but a bad one is a latent failure the day a webhook URL is
+	// added, and it costs nothing to reject now.
 	if len(secret) > maxSecretLen {
 		return nil, fmt.Errorf("webhook: TELEGRAM_WEBHOOK_SECRET is %d characters; Telegram allows at most %d", len(secret), maxSecretLen)
 	}
@@ -159,6 +170,15 @@ func New(cfg Config) (*Handler, error) {
 		log:      log,
 	}, nil
 }
+
+// ServesHTTP reports whether this handler may back the public webhook route.
+//
+// A handler built for polling with no secret must never be routed: the secret
+// comparison would match a request that sends no header at all, which is a
+// total authentication bypass. Callers register the route only when this is
+// true, so the unsafe combination has no reachable path rather than a guarded
+// one.
+func (h *Handler) ServesHTTP() bool { return len(h.secret) > 0 }
 
 // Fingerprint is the first 8 hex chars of sha256(secret): enough to confirm at a
 // glance which secret is loaded, not enough to reconstruct it. The secret itself
@@ -210,7 +230,34 @@ func (h *Handler) Handle(c *gin.Context) {
 		return
 	}
 
-	h.run(c, text)
+	// Answer Telegram before the work: reply delivery is an outbound call to
+	// Telegram, and holding the webhook response open for it is what turns a
+	// slow API into a redelivery.
+	h.ok(c)
+
+	// The request context is cancelled the moment the response is written, so
+	// the command and its reply run on a context derived from the server's, not
+	// from the request.
+	h.Dispatch(context.WithoutCancel(c.Request.Context()), u)
+}
+
+// Dispatch authorizes an update and runs it, with no HTTP coupling.
+//
+// It is the whole trust boundary minus the transport's own authentication: the
+// webhook adds a secret-token check because anyone can POST to a public URL,
+// whereas long polling pulls updates over a connection the bot itself opened to
+// Telegram and so has no impostor to exclude. Both arrive here, and from here
+// on the sender check is identical — being the only authorized user is decided
+// in exactly one place, [Handler.authorize].
+func (h *Handler) Dispatch(ctx context.Context, u Update) {
+	if !h.authorize(u) {
+		return
+	}
+	text := strings.TrimSpace(u.Message.Text)
+	if text == "" {
+		return
+	}
+	h.run(ctx, text)
 }
 
 // authorize is the deny-by-default sender check. "Allow" is the single narrow
@@ -247,19 +294,9 @@ func (h *Handler) authorize(u Update) bool {
 }
 
 // run parses, executes and answers. A parse error is a normal reply: it is the
-// answer the owner asked for. Only a store failure is logged as an error, and
-// even then the HTTP answer stays 200.
-func (h *Handler) run(c *gin.Context, text string) {
-	// Answer Telegram before the work: reply delivery is an outbound call to
-	// Telegram, and holding the webhook response open for it is what turns a
-	// slow API into a redelivery.
-	h.ok(c)
-
-	// The request context is cancelled the moment the response is written, so
-	// the command and its reply run on a context derived from the server's, not
-	// from the request.
-	ctx := context.WithoutCancel(c.Request.Context())
-
+// answer the owner asked for. Only a store failure is logged as an error; the
+// caller has already answered the transport by the time this runs.
+func (h *Handler) run(ctx context.Context, text string) {
 	reply := ""
 	cmd, err := command.Parse(text)
 	switch {

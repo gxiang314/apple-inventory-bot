@@ -120,8 +120,8 @@ A full annotated example lives in
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather | required |
 | `TELEGRAM_CHAT_ID` | Chat, group or channel alerts are posted to | required |
 | `TELEGRAM_OWNER_ID` | Your own user id — the only account allowed to run commands | commands disabled |
-| `TELEGRAM_WEBHOOK_SECRET` | Shared secret Telegram sends with every update | required for commands |
-| `TELEGRAM_WEBHOOK_URL` | Public URL of the webhook; set it and the bot registers itself at startup | register by hand |
+| `TELEGRAM_WEBHOOK_SECRET` | Shared secret Telegram sends with every update | required with a webhook URL |
+| `TELEGRAM_WEBHOOK_URL` | Public URL of the webhook. Leave it empty and the bot polls instead | poll |
 | `LIST_URL` | Store page to watch | Taiwan Mac refurb grid |
 | `COOKIES` | Only needed if Apple gates the page in your region | empty |
 | `CRON_EXPR` | Check schedule | `*/1 * * * *` |
@@ -155,7 +155,36 @@ Telegram accepts only `A-Za-z0-9_-` in this value and rejects anything else, so
 the bot refuses to start on an illegal one rather than starting up healthy and
 never receiving a single update.
 
+### How commands reach the bot
+
+Sending alerts and receiving commands are separate directions, and only the
+second one needs anything from you. Alerts are the bot calling Telegram, which
+works from anywhere. Commands are the other way round, and Telegram offers two
+ways to hand them over:
+
+**Polling — the default, and nothing to configure.** Leave
+`TELEGRAM_WEBHOOK_URL` empty and the bot asks Telegram for new messages over a
+connection it opens itself. No domain, no port forwarding, no certificate, no
+inbound firewall rule. Everything is outbound, exactly like the alerts. This is
+the right choice for a bot on a home server, and it is what runs if you do
+nothing.
+
+**Webhook — Telegram calls you.** Set `TELEGRAM_WEBHOOK_URL` to a public HTTPS
+address and the bot registers it at startup; Telegram then POSTs each message to
+`/webhook/telegram`. This needs that address to actually be reachable from the
+internet, which is the part that costs you a domain and a reverse proxy. Worth
+it at scale; unnecessary for one person.
+
+They are mutually exclusive — Telegram refuses `getUpdates` while a webhook is
+registered — so the bot clears any stale registration before it starts polling.
+Either way the sender check is identical: a message is executed only if it came
+from `TELEGRAM_OWNER_ID`. Being able to message the bot is not the same as being
+allowed to command it, and anyone can message a bot.
+
 ### Exposing it
+
+You only need this section if you set `TELEGRAM_WEBHOOK_URL`. When polling, the
+bot serves no command route at all and nothing needs to be reachable.
 
 Only `/webhook/telegram` needs to be reachable from the internet. `/` is a
 liveness page and is for you, not the public.

@@ -14,29 +14,52 @@ import (
 // disabled only when the owner id is absent, and every other bad configuration
 // is a startup error naming the variable at fault rather than a running bot with
 // a check that cannot fire.
+//
+// The secret is required only on the webhook path. Polling serves no HTTP route,
+// so there is no secret comparison that could be got wrong — see the ServesHTTP
+// cases below, which pin that the two can never be combined.
 func TestFromEnvEnablement(t *testing.T) {
 	tests := []struct {
 		name        string
 		secret      string
 		owner       string
+		hookURL     string // empty selects polling
 		wantErr     string // substring the startup error must name; empty means no error
 		wantEnabled bool   // whether a handler comes back when there is no error
 	}{
 		{
-			name:        "Given both the secret and the owner id, When built from the environment, Then commands are enabled",
+			name:        "Given both the secret and the owner id, When a webhook URL is configured, Then commands are enabled",
 			secret:      testSecret,
+			owner:       "4242",
+			hookURL:     "https://example.test/webhook/telegram",
+			wantEnabled: true,
+		},
+		{
+			name:    "Given a webhook URL and an owner id but no secret, When built from the environment, Then startup fails naming the secret variable",
+			secret:  "",
+			owner:   "4242",
+			hookURL: "https://example.test/webhook/telegram",
+			wantErr: "TELEGRAM_WEBHOOK_SECRET",
+		},
+		{
+			name:    "Given a webhook URL and a whitespace-only secret, When built from the environment, Then startup fails naming the secret variable",
+			secret:  "   ",
+			owner:   "4242",
+			hookURL: "https://example.test/webhook/telegram",
+			wantErr: "TELEGRAM_WEBHOOK_SECRET",
+		},
+		{
+			// The self-hosted default: no domain, so no secret to demand.
+			name:        "Given an owner id and no webhook URL, When built from the environment, Then commands are enabled without a secret",
+			secret:      "",
 			owner:       "4242",
 			wantEnabled: true,
 		},
 		{
-			name:    "Given an owner id but no secret, When built from the environment, Then startup fails naming the secret variable",
-			secret:  "",
-			owner:   "4242",
-			wantErr: "TELEGRAM_WEBHOOK_SECRET",
-		},
-		{
-			name:    "Given a whitespace-only secret, When built from the environment, Then startup fails naming the secret variable",
-			secret:  "   ",
+			// A malformed secret is still rejected when polling: unused today,
+			// but a latent failure the day a webhook URL is added.
+			name:    "Given no webhook URL and a secret Telegram would reject, When built from the environment, Then startup still fails",
+			secret:  "bad secret!",
 			owner:   "4242",
 			wantErr: "TELEGRAM_WEBHOOK_SECRET",
 		},
@@ -44,6 +67,7 @@ func TestFromEnvEnablement(t *testing.T) {
 			name:        "Given a secret but no owner id, When built from the environment, Then commands are disabled",
 			secret:      testSecret,
 			owner:       "",
+			hookURL:     "https://example.test/webhook/telegram",
 			wantEnabled: false,
 		},
 		{
@@ -68,6 +92,7 @@ func TestFromEnvEnablement(t *testing.T) {
 			// Given the configured environment
 			t.Setenv("TELEGRAM_WEBHOOK_SECRET", tt.secret)
 			t.Setenv("TELEGRAM_OWNER_ID", tt.owner)
+			t.Setenv("TELEGRAM_WEBHOOK_URL", tt.hookURL)
 
 			// When the webhook is built from the environment
 			h, err := webhook.FromEnv(&command.Executor{}, &spySender{}, discardLog())
@@ -122,6 +147,7 @@ func TestFromEnvLogsAFingerprintNotTheSecret(t *testing.T) {
 	// Given a configured webhook and a captured log
 	t.Setenv("TELEGRAM_WEBHOOK_SECRET", testSecret)
 	t.Setenv("TELEGRAM_OWNER_ID", "4242")
+	t.Setenv("TELEGRAM_WEBHOOK_URL", "https://example.test/webhook/telegram")
 	var buf strings.Builder
 
 	// When the webhook is built from the environment
@@ -136,6 +162,62 @@ func TestFromEnvLogsAFingerprintNotTheSecret(t *testing.T) {
 	}
 	if !strings.Contains(got, webhook.Fingerprint(testSecret)) {
 		t.Errorf("expected the secret fingerprint in %q", got)
+	}
+}
+
+// TestServesHTTPGuardsTheSecretlessHandler pins the invariant that makes the
+// relaxed secret rule safe: a handler built without one must never back the
+// public route, because a constant-time compare against an empty secret matches
+// a request that sends no header at all.
+func TestServesHTTPGuardsTheSecretlessHandler(t *testing.T) {
+	tests := []struct {
+		name    string
+		secret  string
+		hookURL string
+		want    bool
+	}{
+		{
+			name:    "Given a webhook URL and a secret, When the handler is built, Then it may serve the route",
+			secret:  testSecret,
+			hookURL: "https://example.test/webhook/telegram",
+			want:    true,
+		},
+		{
+			name:   "Given no webhook URL and no secret, When the handler is built, Then it must not serve the route",
+			secret: "",
+			want:   false,
+		},
+		{
+			// A leftover secret does not by itself put the bot back on the
+			// webhook path, but it is a usable one, so the route stays safe to
+			// serve. This documents the combination rather than forbidding it.
+			name:   "Given no webhook URL but a leftover secret, When the handler is built, Then the route remains guarded",
+			secret: testSecret,
+			want:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Given the configured environment
+			t.Setenv("TELEGRAM_WEBHOOK_SECRET", tt.secret)
+			t.Setenv("TELEGRAM_OWNER_ID", "4242")
+			t.Setenv("TELEGRAM_WEBHOOK_URL", tt.hookURL)
+
+			// When the webhook is built from the environment
+			h, err := webhook.FromEnv(&command.Executor{}, &spySender{}, discardLog())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if h == nil {
+				t.Fatal("expected a handler")
+			}
+
+			// Then the route is only offered when a secret can guard it
+			if got := h.ServesHTTP(); got != tt.want {
+				t.Errorf("ServesHTTP() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

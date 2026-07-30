@@ -1,6 +1,10 @@
 # 1.25, not 1.24: gin v1.12.0 declares go 1.25.0, so go.mod's directive moved up
 # with it and a 1.24 toolchain refuses the module outright.
-FROM golang:1.25-alpine AS builder
+#
+# --platform=$BUILDPLATFORM: the builder always runs on the native runner arch
+# and cross-compiles via GOOS/GOARCH below. Without it, the arm64 half of a
+# multi-arch build compiles under QEMU emulation — that's minutes, not seconds.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
 WORKDIR /usr/src/app
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
@@ -13,8 +17,10 @@ ARG VERSION=dev
 ARG COMMIT=none
 
 # CGO_ENABLED=0 is not incidental: the sqlite driver is pure Go precisely so the
-# binary can be built without a C toolchain and run on a bare alpine image.
-RUN CGO_ENABLED=0 go build -v \
+# binary can be built without a C toolchain and run on a bare alpine image —
+# and so cross-compiling to TARGETARCH needs no C cross-toolchain either.
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -v \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o /usr/local/bin/app ./cmd/bot
 

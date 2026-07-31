@@ -217,6 +217,95 @@ func (s *Store) PriceBand(ctx context.Context, specKey string, windowDays int, n
 	return match.History{Samples: band.Samples, Low: band.Low.Float64, WindowDays: windowDays}, nil
 }
 
+// ActiveListings returns every listing currently on the grid, cheapest first.
+//
+// Only matched products are ever recorded, so these rows are exactly "in stock
+// and matching one of your rules" — the question /now asks. Cheapest first
+// because the reply is read top-down and the best offer is the point.
+func (s *Store) ActiveListings(ctx context.Context) ([]Listing, error) {
+	var out []Listing
+	err := s.db.WithContext(ctx).
+		Where("delisted_at IS NULL").
+		Order("price, part_number"). // part_number breaks ties so the order is stable
+		Find(&out).Error
+	if err != nil {
+		return nil, fmt.Errorf("active listings: %w", err)
+	}
+	return out, nil
+}
+
+// LastScrape returns when the most recent sighting was recorded, and whether
+// there has been one at all.
+//
+// This is what lets a reply state its own age instead of implying freshness it
+// cannot vouch for. last_seen is written on every cycle for every present
+// machine, so the newest one across the table is the last time a scrape
+// actually succeeded.
+func (s *Store) LastScrape(ctx context.Context) (time.Time, bool, error) {
+	var newest sql.NullInt64
+	err := s.db.WithContext(ctx).Model(&Listing{}).
+		Select("MAX(last_seen)").Scan(&newest).Error
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("last scrape: %w", err)
+	}
+	if !newest.Valid {
+		return time.Time{}, false, nil
+	}
+	return time.Unix(newest.Int64, 0), true, nil
+}
+
+// PriceChange is a listing's most recent price move: what it used to cost and
+// when the change was first observed.
+type PriceChange struct {
+	From float64
+	At   time.Time
+}
+
+// PreviousPrice returns the last price this machine carried that differs from
+// its current one, or ok=false when it has only ever had one price.
+//
+// price_history is append-only and the dedup window suppresses only IDENTICAL
+// prices, so every genuine change is on record. The query walks back to the
+// most recent row whose price differs, then reports when the current price was
+// first seen after it — which is when the change happened, not when the old
+// price was last seen.
+func (s *Store) PreviousPrice(ctx context.Context, partNumber string, current float64) (PriceChange, bool, error) {
+	var prev struct {
+		Price  sql.NullFloat64
+		SeenAt sql.NullInt64
+	}
+	err := s.db.WithContext(ctx).Raw(
+		`SELECT price, seen_at FROM price_history
+		  WHERE part_number = ? AND price <> ?
+		  ORDER BY seen_at DESC LIMIT 1`,
+		partNumber, current,
+	).Scan(&prev).Error
+	if err != nil {
+		return PriceChange{}, false, fmt.Errorf("previous price %s: %w", partNumber, err)
+	}
+	if !prev.Price.Valid {
+		return PriceChange{}, false, nil
+	}
+
+	// When the CURRENT price first appeared after that older row. Reporting the
+	// old row's own timestamp would say when the machine last cost the old
+	// price, which reads as "changed 3 days ago" for a change made minutes ago.
+	var changed sql.NullInt64
+	err = s.db.WithContext(ctx).Raw(
+		`SELECT MIN(seen_at) FROM price_history
+		  WHERE part_number = ? AND price = ? AND seen_at > ?`,
+		partNumber, current, prev.SeenAt.Int64,
+	).Scan(&changed).Error
+	if err != nil {
+		return PriceChange{}, false, fmt.Errorf("price change time %s: %w", partNumber, err)
+	}
+	at := prev.SeenAt.Int64
+	if changed.Valid {
+		at = changed.Int64
+	}
+	return PriceChange{From: prev.Price.Float64, At: time.Unix(at, 0)}, true, nil
+}
+
 // absentQuery selects the active listings missing from presentParts. Both the
 // miss-count bump and the mass-vanish denominator must mean exactly the same
 // thing by "absent", so they ask the same query rather than each spelling it out.

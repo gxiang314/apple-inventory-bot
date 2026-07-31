@@ -251,6 +251,197 @@ func TestPriceBand(t *testing.T) {
 	})
 }
 
+func TestActiveListings(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("returns in-stock listings cheapest first", func(t *testing.T) {
+		// Given three machines at different prices
+		s := newStore(t)
+		for _, p := range []struct {
+			part  string
+			price float64
+		}{{"MID", 50000}, {"CHEAP", 20000}, {"DEAR", 90000}} {
+			if err := s.RecordSighting(ctx, prod(p.part, p.price), "k", base); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, err := s.ActiveListings(ctx)
+		if err != nil {
+			t.Fatalf("ActiveListings: %v", err)
+		}
+
+		// Then the best offer leads, because the reply is read top-down
+		want := []string{"CHEAP", "MID", "DEAR"}
+		if len(got) != len(want) {
+			t.Fatalf("got %d listings, want %d", len(got), len(want))
+		}
+		for i, w := range want {
+			if got[i].PartNumber != w {
+				t.Errorf("listing %d = %s, want %s", i, got[i].PartNumber, w)
+			}
+		}
+	})
+
+	t.Run("delisted machines are excluded", func(t *testing.T) {
+		// Given one machine still listed and one that sold
+		s := newStore(t)
+		for _, p := range []string{"HERE", "SOLD"} {
+			if err := s.RecordSighting(ctx, prod(p, 1000), "k", base); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.MarkAbsent(ctx, []string{"HERE"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Delist(ctx, 1, base); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := s.ActiveListings(ctx)
+		if err != nil {
+			t.Fatalf("ActiveListings: %v", err)
+		}
+
+		// Then only what is still buyable comes back
+		if len(got) != 1 || got[0].PartNumber != "HERE" {
+			t.Errorf("got %+v, want only HERE", got)
+		}
+	})
+}
+
+func TestLastScrape(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("reports the newest sighting", func(t *testing.T) {
+		// Given two machines seen at different times
+		s := newStore(t)
+		later := base.Add(10 * time.Minute)
+		if err := s.RecordSighting(ctx, prod("OLD", 1000), "k", base); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordSighting(ctx, prod("NEW", 2000), "k", later); err != nil {
+			t.Fatal(err)
+		}
+
+		got, ok, err := s.LastScrape(ctx)
+		if err != nil {
+			t.Fatalf("LastScrape: %v", err)
+		}
+		// Then the most recent one is the answer: that is when a scrape last
+		// actually succeeded, which is what a freshness claim rests on
+		if !ok {
+			t.Fatal("LastScrape reported no data despite two sightings")
+		}
+		if !got.Equal(later) {
+			t.Errorf("got %v, want %v", got, later)
+		}
+	})
+
+	t.Run("a store that never scraped says so rather than claiming the epoch", func(t *testing.T) {
+		// Given a fresh database
+		s := newStore(t)
+
+		_, ok, err := s.LastScrape(ctx)
+		if err != nil {
+			t.Fatalf("LastScrape: %v", err)
+		}
+		// Then ok is false — a zero time would render as 1970 and read as
+		// "56 years stale" rather than "no data yet"
+		if ok {
+			t.Error("LastScrape claimed data on an empty store")
+		}
+	})
+}
+
+func TestPreviousPrice(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("reports the last different price and when it changed", func(t *testing.T) {
+		// Given a machine that cost 78000, then dropped to 73600 two hours later
+		s := newStore(t)
+		drop := base.Add(2 * time.Hour)
+		if err := s.RecordSighting(ctx, prod("P", 78000), "k", base); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordSighting(ctx, prod("P", 73600), "k", drop); err != nil {
+			t.Fatal(err)
+		}
+
+		got, ok, err := s.PreviousPrice(ctx, "P", 73600)
+		if err != nil {
+			t.Fatalf("PreviousPrice: %v", err)
+		}
+		if !ok {
+			t.Fatal("no previous price found despite a recorded change")
+		}
+		if got.From != 78000 {
+			t.Errorf("From = %v, want 78000", got.From)
+		}
+		// And the timestamp is when the NEW price first appeared, not when the
+		// old one was last seen — otherwise a change made minutes ago reads as
+		// having happened whenever the old price started
+		if !got.At.Equal(drop) {
+			t.Errorf("At = %v, want %v (when the new price first appeared)", got.At, drop)
+		}
+	})
+
+	t.Run("a price that never moved has no previous", func(t *testing.T) {
+		// Given a machine seen twice at the same price, hours apart so the
+		// dedup window does not collapse them
+		s := newStore(t)
+		if err := s.RecordSighting(ctx, prod("P", 50000), "k", base); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordSighting(ctx, prod("P", 50000), "k", base.Add(3*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		_, ok, err := s.PreviousPrice(ctx, "P", 50000)
+		if err != nil {
+			t.Fatalf("PreviousPrice: %v", err)
+		}
+		// Then nothing is claimed: an unchanged price must not render as a move
+		if ok {
+			t.Error("reported a price change for a machine whose price never moved")
+		}
+	})
+
+	t.Run("only the most recent move is reported", func(t *testing.T) {
+		// Given a price that went 90000 -> 80000 -> 70000
+		s := newStore(t)
+		for i, p := range []float64{90000, 80000, 70000} {
+			at := base.Add(time.Duration(i) * 2 * time.Hour)
+			if err := s.RecordSighting(ctx, prod("P", p), "k", at); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, ok, err := s.PreviousPrice(ctx, "P", 70000)
+		if err != nil {
+			t.Fatalf("PreviousPrice: %v", err)
+		}
+		if !ok {
+			t.Fatal("no previous price found")
+		}
+		// Then it is the immediately preceding price, not the oldest one
+		if got.From != 80000 {
+			t.Errorf("From = %v, want 80000 (the price just before the current one)", got.From)
+		}
+	})
+
+	t.Run("a machine with no history at all is not an error", func(t *testing.T) {
+		s := newStore(t)
+		_, ok, err := s.PreviousPrice(ctx, "NEVER-SEEN", 1000)
+		if err != nil {
+			t.Fatalf("PreviousPrice on unknown part: %v", err)
+		}
+		if ok {
+			t.Error("claimed a previous price for a part never recorded")
+		}
+	})
+}
+
 func TestFieldValues(t *testing.T) {
 	ctx := context.Background()
 

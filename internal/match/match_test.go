@@ -14,6 +14,7 @@ func mbp() apple.Product {
 		PartNumber: "MX2H3",
 		Title:      "翻新 14 吋 macbook pro m4 pro 晶片",
 		Model:      "macbookpro",
+		CPU:        "m4pro",
 		Screen:     "14inch",
 		Mem:        "24gb",
 		Disk:       "1tb",
@@ -402,9 +403,9 @@ func TestSpecKey(t *testing.T) {
 			// Given a fully-specified laptop
 			// When bucketing for price history
 			// Then all four spec fields join with a pipe
-			name:    "full spec joins all four fields",
+			name:    "full spec joins all five fields",
 			product: mbp(),
-			want:    "macbookpro|14inch|24gb|1tb",
+			want:    "macbookpro|m4pro|14inch|24gb|1tb",
 		},
 		{
 			// Given a Display with no Mem and no Disk
@@ -415,7 +416,7 @@ func TestSpecKey(t *testing.T) {
 				Model:  "studiodisplay",
 				Screen: "27inch",
 			},
-			want: "studiodisplay|27inch||",
+			want: "studiodisplay||27inch||",
 		},
 		{
 			// Given spec fields Apple returned in mixed case
@@ -424,11 +425,12 @@ func TestSpecKey(t *testing.T) {
 			name: "mixed case is lowercased",
 			product: apple.Product{
 				Model:  "MacBookPro",
+				CPU:    "M4Pro",
 				Screen: "14Inch",
 				Mem:    "24GB",
 				Disk:   "1TB",
 			},
-			want: "macbookpro|14inch|24gb|1tb",
+			want: "macbookpro|m4pro|14inch|24gb|1tb",
 		},
 	}
 

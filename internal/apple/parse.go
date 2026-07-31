@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -54,9 +55,11 @@ func ParseGrid(r io.Reader, baseURL string) ([]Product, error) {
 		tiles := gjson.Get(strings.Replace(text, bootstrapPrefix, "", 1), "tiles")
 		tiles.ForEach(func(_, tile gjson.Result) bool {
 			dims := tile.Get("filters.dimensions")
+			title := capRunes(tile.Get("title").String(), maxTitleRunes)
 			products = append(products, Product{
 				PartNumber: tile.Get("partNumber").String(),
-				Title:      capRunes(tile.Get("title").String(), maxTitleRunes),
+				Title:      title,
+				CPU:        parseCPU(title),
 				Model:      norm(dims.Get("refurbClearModel")),
 				Screen:     norm(dims.Get("dimensionScreensize")),
 				Mem:        norm(dims.Get("tsMemorySize")),
@@ -82,6 +85,32 @@ func ParseGrid(r io.Reader, baseURL string) ([]Product, error) {
 // norm lowercases and trims a dimension so it matches config rules verbatim.
 func norm(r gjson.Result) string {
 	return strings.ToLower(strings.TrimSpace(r.String()))
+}
+
+// chipPattern pulls the chip out of a localized title. Apple's own naming
+// grammar is the anchor — "Apple <chip> 晶片" — not layout or position, so it
+// survives the retitling that breaks positional parsing.
+var chipPattern = regexp.MustCompile(`Apple (.+?) 晶片`)
+
+// parseCPU extracts the chip from a product title, or "" when there is none.
+//
+// The NBSP replacement is load-bearing, not cosmetic. Apple joins every token in
+// these titles with U+00A0, so the literal text is "Apple M4 Pro" and a
+// pattern written with ASCII spaces matches nothing at all — while looking
+// correct in any editor or terminal, which render the two identically. Getting
+// this wrong yields an empty CPU on every product: a filter that validates fine
+// and then silently never fires.
+//
+// Absent is legitimate rather than an error: a Studio Display has no chip, the
+// same way it has no mem or disk, and an empty value means "unknown" to match.
+func parseCPU(title string) string {
+	m := chipPattern.FindStringSubmatch(strings.ReplaceAll(title, " ", " "))
+	if m == nil {
+		return ""
+	}
+	// Spaces are stripped, not kept: "M4 Pro" is stored "m4pro" so the value is
+	// one token in a comma-separated filter list, where a space would split it.
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(m[1]), " ", ""))
 }
 
 // resolveURL turns a tile's root-relative productDetailsUrl into an absolute

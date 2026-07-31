@@ -15,6 +15,7 @@ type Rule struct {
 	// Filters. Slice fields match if the product equals ANY element.
 	Model    string   `yaml:"model"`    // refurbClearModel
 	Screen   string   `yaml:"screen"`   // dimensionScreensize
+	CPU      []string `yaml:"cpu"`      // chip parsed from the title, any-of
 	Mem      []string `yaml:"mem"`      // tsMemorySize, any-of
 	Disk     []string `yaml:"disk"`     // dimensionCapacity, any-of
 	Keywords []string `yaml:"keywords"` // optional title substrings, ALL must appear

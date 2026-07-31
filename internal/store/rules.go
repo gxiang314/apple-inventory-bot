@@ -22,6 +22,7 @@ type ruleRow struct {
 	Name     string  `gorm:"column:name;primaryKey"`
 	Model    string  `gorm:"column:model"`
 	Screen   string  `gorm:"column:screen"`
+	CPU      string  `gorm:"column:cpu"`
 	Mem      string  `gorm:"column:mem"`
 	Disk     string  `gorm:"column:disk"`
 	Keywords string  `gorm:"column:keywords"`
@@ -49,7 +50,7 @@ func (s *Store) Rules(ctx context.Context) ([]config.Rule, error) {
 		for _, f := range []struct {
 			raw string
 			dst *[]string
-		}{{row.Mem, &r.Mem}, {row.Disk, &r.Disk}, {row.Keywords, &r.Keywords}} {
+		}{{row.CPU, &r.CPU}, {row.Mem, &r.Mem}, {row.Disk, &r.Disk}, {row.Keywords, &r.Keywords}} {
 			if err := json.Unmarshal([]byte(f.raw), f.dst); err != nil {
 				return nil, fmt.Errorf("decode rule %s: %w", r.Name, err)
 			}
@@ -69,7 +70,7 @@ func (s *Store) PutRule(ctx context.Context, r config.Rule) error {
 }
 
 func putRule(db *gorm.DB, r config.Rule) error {
-	mem, disk, keywords, err := encodeLists(r)
+	lists, err := encodeLists(r)
 	if err != nil {
 		return err
 	}
@@ -77,29 +78,37 @@ func putRule(db *gorm.DB, r config.Rule) error {
 	// differently-cased name overwrites the stored spelling. GORM's Save/Clauses
 	// upsert would UPDATE the matched row and leave the old spelling in place.
 	err = db.Exec(
-		`INSERT OR REPLACE INTO rule (name, model, screen, mem, disk, keywords, expect, under, over)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, r.Model, r.Screen, mem, disk, keywords, r.Expect, r.Under, r.Over).Error
+		`INSERT OR REPLACE INTO rule (name, model, screen, cpu, mem, disk, keywords, expect, under, over)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.Model, r.Screen, lists.cpu, lists.mem, lists.disk, lists.keywords,
+		r.Expect, r.Under, r.Over).Error
 	if err != nil {
 		return fmt.Errorf("put rule %s: %w", r.Name, err)
 	}
 	return nil
 }
 
-// encodeLists JSON-encodes the three slice fields. A nil slice encodes as
-// `null` and decodes back to nil, so an absent filter round-trips unchanged.
-func encodeLists(r config.Rule) (mem, disk, keywords string, err error) {
+// encodedLists is the JSON form of config.Rule's slice fields. Named fields
+// rather than positional returns: four same-typed strings in a row is an
+// argument-order mistake waiting to happen, and swapping two would store a
+// rule that reads back filtering on the wrong dimension.
+type encodedLists struct{ cpu, mem, disk, keywords string }
+
+// encodeLists JSON-encodes the slice fields. A nil slice encodes as `null` and
+// decodes back to nil, so an absent filter round-trips unchanged.
+func encodeLists(r config.Rule) (encodedLists, error) {
+	var out encodedLists
 	for _, f := range []struct {
 		src []string
 		dst *string
-	}{{r.Mem, &mem}, {r.Disk, &disk}, {r.Keywords, &keywords}} {
+	}{{r.CPU, &out.cpu}, {r.Mem, &out.mem}, {r.Disk, &out.disk}, {r.Keywords, &out.keywords}} {
 		b, e := json.Marshal(f.src)
 		if e != nil {
-			return "", "", "", fmt.Errorf("encode rule %s: %w", r.Name, e)
+			return encodedLists{}, fmt.Errorf("encode rule %s: %w", r.Name, e)
 		}
 		*f.dst = string(b)
 	}
-	return mem, disk, keywords, nil
+	return out, nil
 }
 
 // DeleteRule removes the named rule and reports whether it existed, so the chat

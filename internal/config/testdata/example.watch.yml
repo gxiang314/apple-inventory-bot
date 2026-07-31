@@ -2,25 +2,29 @@
 #
 # Every filter is optional; an omitted field means "don't constrain on this".
 # That lets one rule cover a Display (which has neither mem nor disk) without
-# special-casing. mem and disk match if the product equals ANY listed value;
-# keywords must ALL appear in the title.
+# special-casing.
+#
+# Cardinality differs per field and the syntax does not show it:
+#
+#   model, screen        exactly one value
+#   cpu, mem, disk       a list; the product matching ANY element is enough
+#   keywords             a list; ALL of them must appear in the title
 #
 # Rules are tried in order and the first match wins, so put specific rules
 # above general ones.
 #
-# IMPORTANT: model / screen / mem / disk must use Apple's own attribute values,
-# which have no spaces — "macbookpro", not "MacBook Pro"; "14inch", not
-# "14 inch". Case is normalized for you ("32GB" works), spacing is not, and a
-# value with a space silently matches nothing. Values seen in the TW store:
+# IMPORTANT: values are Apple's own attribute values, which have no spaces —
+# "macbookpro", not "MacBook Pro"; "14inch", not "14 inch". Case is normalized
+# for you ("32GB" works). Values seen in the TW store:
 #
 #   model:  macbookpro | macbookneo | macbookair | imac | macmini | macstudio | display
+#   cpu:    m4 | m4pro | m4max | a18pro          (parsed from the title)
 #   screen: 13inch | 14inch | 15inch | 16inch | 24inch | 27inch
 #   mem:    16gb | 24gb | 32gb | 36gb | 48gb | 128gb
 #   disk:   256gb | 512gb | 1tb | 2tb | 4tb | 8tb
 #
-# The set shifts as Apple's lineup does. To see what is live right now:
-#   curl -s https://www.apple.com/tw/shop/refurbished/mac \
-#     | grep -o '"refurbClearModel":"[^"]*"' | sort -u
+# The set shifts as Apple's lineup does, so this list is a starting point rather
+# than the authority. Send the bot /watch fields for what is actually in stock.
 #
 # Prices below are TWD and illustrative — set expect to what YOU consider fair.
 
@@ -29,10 +33,10 @@ watch:
   # below what I would happily pay, and stay silent about anything 15% above.
   - name: "MacBook Pro 14 high-end"
     model: macbookpro
+    cpu: [m4pro, m4max] # either chip is fine
     screen: 14inch
     mem: [32gb, 36gb, 48gb]
     disk: [1tb, 2tb]
-    keywords: ["M4 Pro"] # optional: chip generation is not a filter attribute
     expect: 75000
     under: 10
     over: 15

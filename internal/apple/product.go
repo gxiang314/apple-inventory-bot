@@ -11,6 +11,7 @@ type Product struct {
 	PartNumber string
 	Title      string
 	Model      string // refurbClearModel, e.g. "macbookpro" — stable, machine-readable
+	CPU        string // derived from Title, e.g. "m4pro" — absent on Displays
 	Screen     string // dimensionScreensize, e.g. "14inch"
 	Mem        string // tsMemorySize, e.g. "32gb" — absent on ~1/3 of grid tiles
 	Disk       string // dimensionCapacity, e.g. "1tb" — absent on Displays

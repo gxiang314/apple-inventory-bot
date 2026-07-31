@@ -734,7 +734,7 @@ func TestMemoryMissingFromTheGridIsFilledInBeforeRulesAreApplied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get listing: %v", err)
 	}
-	if l.SpecKey != "macbookneo|13inch|16gb|256gb" {
+	if l.SpecKey != "macbookneo|a18pro|13inch|16gb|256gb" {
 		t.Errorf("got spec key %q, want the backfilled RAM in it", l.SpecKey)
 	}
 }

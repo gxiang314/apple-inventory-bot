@@ -24,7 +24,7 @@ func Matches(p apple.Product, r config.Rule) bool {
 	if r.Screen != "" && p.Screen != r.Screen {
 		return false
 	}
-	if !anyOf(p.Mem, r.Mem) || !anyOf(p.Disk, r.Disk) {
+	if !anyOf(p.CPU, r.CPU) || !anyOf(p.Mem, r.Mem) || !anyOf(p.Disk, r.Disk) {
 		return false
 	}
 	for _, kw := range r.Keywords {
@@ -87,14 +87,19 @@ func Assess(p apple.Product, r config.Rule, h History) Verdict {
 	}
 }
 
-// SpecKey is the price-history bucket for a product: model|screen|mem|disk,
+// SpecKey is the price-history bucket for a product: model|cpu|screen|mem|disk,
 // lowercased. Empty fields stay as empty segments so a Display's key
-// ("studiodisplay||") keeps the same four-segment shape as a laptop's and can
+// ("display|||") keeps the same five-segment shape as a laptop's and can
 // never collide with a differently-shaped spec. The key deliberately excludes
 // year and colour: those vary across otherwise identical machines and would
 // shatter already-sparse refurb buckets.
+//
+// CPU sits second because it is part of what makes a price comparable: an M4
+// and an M4 Pro of the same size and memory are different machines at different
+// prices, and bucketing them together would report a band spanning both.
+// Migration 0004 widened existing four-segment keys to this shape.
 func SpecKey(p apple.Product) string {
-	return strings.ToLower(strings.Join([]string{p.Model, p.Screen, p.Mem, p.Disk}, "|"))
+	return strings.ToLower(strings.Join([]string{p.Model, p.CPU, p.Screen, p.Mem, p.Disk}, "|"))
 }
 
 // FirstMatch returns the first rule the product satisfies, in list order.

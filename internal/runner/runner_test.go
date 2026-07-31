@@ -553,7 +553,7 @@ func TestBackfillHappensBeforeMatching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfilled product was not tracked: %v", err)
 	}
-	if l.SpecKey != "macbookpro|14inch|24gb|1tb" {
+	if l.SpecKey != "macbookpro||14inch|24gb|1tb" {
 		t.Errorf("got spec key %q, want the backfilled RAM in it", l.SpecKey)
 	}
 	if !strings.Contains(n.joined(), "RAM 24gb") {

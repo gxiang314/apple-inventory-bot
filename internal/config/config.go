@@ -76,6 +76,11 @@ func (c *Config) normalize() {
 		r.Name = strings.TrimSpace(r.Name)
 		r.Model = NormalizeValue(r.Model)
 		r.Screen = NormalizeValue(r.Screen)
+		for j, v := range r.CPU {
+			// Spaces stripped as well as lowercased: the parser stores "M4 Pro"
+			// as "m4pro", so a rule written cpu: [M4 Pro] must reach the same form.
+			r.CPU[j] = strings.ReplaceAll(NormalizeValue(v), " ", "")
+		}
 		for j, v := range r.Mem {
 			r.Mem[j] = NormalizeValue(v)
 		}

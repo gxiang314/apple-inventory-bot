@@ -91,6 +91,111 @@ func TestApplyFresh(t *testing.T) {
 	})
 }
 
+func TestCPUMigrationWidensSpecKeys(t *testing.T) {
+	// 0004 rewrites spec_key from model|screen|mem|disk to model|cpu|screen|mem|disk.
+	// Existing price history is keyed by the old shape, so if the rewrite is
+	// wrong those observations are still on disk but unreachable: the 90-day
+	// band reports "not enough samples" for a spec watched for months.
+	seed := func(t *testing.T, db *gorm.DB) {
+		t.Helper()
+		if _, err := apply(context.Background(), db, upTo(t, 3)); err != nil {
+			t.Fatalf("migrate to 0003: %v", err)
+		}
+		for _, row := range []struct {
+			part, key string
+			price     float64
+		}{
+			{"A1", "macbookpro|14inch|24gb|1tb", 45000},
+			{"A2", "display|27inch||", 15000},
+		} {
+			err := db.Exec(
+				`INSERT INTO price_history (part_number, spec_key, price, seen_at) VALUES (?, ?, ?, 1)`,
+				row.part, row.key, row.price).Error
+			if err != nil {
+				t.Fatalf("seed history: %v", err)
+			}
+			err = db.Exec(
+				`INSERT INTO listing (part_number, spec_key, title, price, url, first_seen, last_seen, miss_count)
+				 VALUES (?, ?, '', ?, '', 1, 1, 0)`, row.part, row.key, row.price).Error
+			if err != nil {
+				t.Fatalf("seed listing: %v", err)
+			}
+		}
+	}
+
+	specKeys := func(t *testing.T, db *gorm.DB, table string) []string {
+		t.Helper()
+		var got []string
+		if err := db.Raw(`SELECT spec_key FROM ` + table + ` ORDER BY part_number`).Scan(&got).Error; err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		return got
+	}
+
+	t.Run("existing history keys gain an empty cpu segment in second position", func(t *testing.T) {
+		// Given a database carrying four-segment keys from before cpu existed
+		db := openMem(t, t.Name())
+		seed(t, db)
+
+		// When the cpu migration runs
+		if _, err := Apply(context.Background(), db); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+
+		// Then every key is widened in place, keeping the rows addressable
+		want := []string{"macbookpro||14inch|24gb|1tb", "display||27inch||"}
+		for _, table := range []string{"price_history", "listing"} {
+			if got := specKeys(t, db, table); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s spec_key = %v, want %v", table, got, want)
+			}
+		}
+	})
+
+	t.Run("no price observation is lost", func(t *testing.T) {
+		// Given the same pre-cpu database
+		db := openMem(t, t.Name())
+		seed(t, db)
+
+		// When migrated
+		if _, err := Apply(context.Background(), db); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+
+		// Then the rows are rewritten, never deleted
+		var n int64
+		if err := db.Raw(`SELECT count(*) FROM price_history`).Scan(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n != 2 {
+			t.Errorf("price_history has %d rows after migration, want 2", n)
+		}
+	})
+
+	t.Run("keys already carrying a cpu segment are left alone", func(t *testing.T) {
+		// Given a database migrated once
+		db := openMem(t, t.Name())
+		seed(t, db)
+		if _, err := Apply(context.Background(), db); err != nil {
+			t.Fatalf("first Apply: %v", err)
+		}
+		before := specKeys(t, db, "price_history")
+
+		// When the widening statements run a second time. The ALTER is skipped:
+		// adding a column is inherently once-only, and it is the UPDATEs whose
+		// guard this test is about.
+		for _, stmt := range widenStatements(t) {
+			if err := db.Exec(stmt).Error; err != nil {
+				t.Fatalf("rerun widen statement: %v", err)
+			}
+		}
+
+		// Then five-segment keys are not widened again
+		if after := specKeys(t, db, "price_history"); !reflect.DeepEqual(after, before) {
+			t.Errorf("rerun changed spec_keys: %v -> %v", before, after)
+		}
+	})
+}
+
 func TestBaseline(t *testing.T) {
 	t.Run("a legacy database with the current tables but no schema_migrations is baselined without recreating them", func(t *testing.T) {
 		// Given a deployed database created by the old CREATE TABLE IF NOT EXISTS

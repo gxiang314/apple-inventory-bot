@@ -85,6 +85,34 @@ func TestParseGridRealFixture(t *testing.T) {
 		}
 	})
 
+	t.Run("the chip is derived from the localized title", func(t *testing.T) {
+		// Given titles naming the chip as "Apple <chip> 晶片"
+		// When parsed / Then each product carries the normalised chip
+		for _, c := range []struct{ part, want string }{
+			{"FX2T3TA/A", "m4pro"},  // 16 吋 MacBook Pro Apple M4 Pro 晶片
+			{"FWUG3TA/A", "m4"},     // 24 吋 iMac Apple M4 晶片
+			{"FHFA4TA/A", "a18pro"}, // MacBook Neo Apple A18 Pro 晶片
+			{"FFF14TA/A", ""},       // Studio Display has no chip at all
+		} {
+			if p := byPart(t, got, c.part); p.CPU != c.want {
+				t.Errorf("%s: got CPU %q, want %q", c.part, p.CPU, c.want)
+			}
+		}
+	})
+
+	t.Run("chip extraction survives Apple's non-breaking spaces", func(t *testing.T) {
+		// Given Apple joins title tokens with U+00A0, which renders identically
+		// to a normal space — a pattern written with ASCII spaces silently
+		// matches nothing, leaving every CPU empty.
+		if !strings.Contains(byPart(t, got, "FX2T3TA/A").Title, " ") {
+			t.Fatal("fixture no longer contains U+00A0; this guard is moot")
+		}
+		// When parsed / Then the chip is still found
+		if p := byPart(t, got, "FX2T3TA/A"); p.CPU == "" {
+			t.Error("CPU is empty: the NBSP normalisation in parseCPU was lost")
+		}
+	})
+
 	t.Run("all four models in the capture are represented", func(t *testing.T) {
 		// Given the capture spans macbookneo, imac, display and macbookpro
 		seen := map[string]bool{}

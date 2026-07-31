@@ -67,8 +67,10 @@ bot  Added rule "mbp16".
        price: expect 80000, deal at 5% below
 ```
 
-`/help` lists every command, `/watch fields` lists the values that are actually
-in stock right now. Full reference: [docs/configuration.md](docs/configuration.md).
+`/now` shows what is on the store right now matching your rules — cheapest
+first, with any recent price move and how old the answer is. `/help` lists every
+command, `/watch fields` the values actually in stock. Full reference:
+[docs/configuration.md](docs/configuration.md).
 
 ## Documentation
 

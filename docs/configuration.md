@@ -9,6 +9,7 @@ Message the bot and it changes what the next check looks for.
 
 | Command | What it does |
 |-|-|
+| `/now` | What is on the store right now matching your rules |
 | `/watch list` | Show every rule and its price expectation |
 | `/watch fields` | Values that are in stock right now |
 | `/watch add name=<name> [field=value ...]` | Create a rule |
@@ -22,6 +23,36 @@ Message the bot and it changes what the next check looks for.
 
 Only one person can do this: the account whose id is `TELEGRAM_OWNER_ID`.
 Everyone else gets no answer at all.
+
+### `/now`
+
+Alerts arrive when something appears. `/now` answers the other question — what
+is on the store *at this moment* that matches your rules — cheapest first.
+
+```
+3 matches right now — checked 2h ago
+
+24 吋 iMac Apple M4 晶片
+NT$42,200
+RAM 16gb · SSD 512gb
+https://apple.com/tw/shop/product/...
+
+16 吋 MacBook Pro Apple M4 Pro 晶片
+NT$73,600  ↓ from NT$78,000 (2h ago)
+RAM 48gb · SSD 1tb
+https://apple.com/tw/shop/product/...
+```
+
+Every reply says how old it is, and re-checks the store first when the stored
+answer is older than one check interval — so `/now` means *now* whether
+`CRON_EXPR` fires every minute or every hour. Within that interval it answers
+from what the last check found, so repeated `/now` does not hammer Apple.
+
+Price moves come from recorded history, not a guess: `↓ from NT$78,000 (2h ago)`
+means the bot saw both prices. A machine whose price never moved shows no arrow.
+
+If Apple can't be reached, the reply is the last known answer with its true age
+rather than an error — those machines really were listed then.
 
 ## Fields
 

@@ -10,10 +10,31 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gxiang314/apple-inventory-bot/internal/apple"
 	"github.com/gxiang314/apple-inventory-bot/internal/match"
 )
+
+// LiveItem is one machine in the /now listing: what is on the grid, with the
+// price move that got it there.
+//
+// Age is passed to Live as a duration rather than read here, keeping this
+// package clock-free — the caller already knows when the scrape happened.
+type LiveItem struct {
+	Title string
+	Price float64
+	URL   string
+	Mem   string
+	Disk  string
+
+	// WasPrice is the previous price and Changed how long ago it moved; both
+	// are meaningful only when Moved is true. A machine that has only ever had
+	// one price must render as a plain price, never as a move of zero.
+	Moved    bool
+	WasPrice float64
+	Changed  time.Duration
+}
 
 // Renderer turns a domain event into the text one platform expects. Telegram
 // takes HTML, Slack takes mrkdwn, Line takes plain text only.
@@ -21,6 +42,7 @@ type Renderer interface {
 	Listed(p apple.Product, v match.Verdict) string
 	Delisted(title string, price float64, url, currency string) string
 	ParseFailure(consecutive int) string
+	Live(l []LiveItem, age time.Duration, scraped bool, currency string) string
 
 	// Escape makes arbitrary text inert in this platform's markup mode. It is
 	// part of the interface because only the renderer knows its own mode: a rule
@@ -127,6 +149,69 @@ func bandLine(v match.Verdict) string {
 // 'f',-1 would render "10.909090909090908%" in an alert.
 func formatPct(p float64) string {
 	return strings.TrimSuffix(strconv.FormatFloat(p, 'f', 1, 64), ".0") + "%"
+}
+
+// relativeTime renders a duration as a rough age: "just now", "3m ago",
+// "2h ago", "4d ago".
+//
+// Rounded deliberately. The reply says how current the data is, and a figure
+// like "94s ago" implies a precision the answer does not have — the scrape it
+// describes happened at some point during that cron tick, not at an instant.
+func relativeTime(d time.Duration) string {
+	switch {
+	case d < 10*time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
+// moveLine renders a price change as a direction, the old price and when it
+// moved: "↓ from NT$78,000 (2h ago)".
+//
+// An arrow rather than a signed number: the useful fact scanning a list is
+// which way it went, and "-4,400" needs a moment's parsing to yield the same
+// thing. The old price is shown because "dropped 6%" without a baseline is not
+// something a buyer can act on.
+func moveLine(item LiveItem, currency string) string {
+	if !item.Moved {
+		return ""
+	}
+	arrow := "↓"
+	if item.Price > item.WasPrice {
+		arrow = "↑"
+	}
+	return fmt.Sprintf("%s from %s (%s)", arrow, formatPrice(item.WasPrice, currency), relativeTime(item.Changed))
+}
+
+// liveHeader is the first line of a /now reply: how many machines match and how
+// old the answer is.
+//
+// The age is stated rather than implied. These rows come from the last scrape,
+// so a reply that just listed them would present whatever the database happens
+// to hold as the current state of the store — which is only true if a scrape
+// has run recently, and silently false if it has not.
+func liveHeader(n int, age time.Duration, scraped bool) string {
+	if !scraped {
+		return "No check has completed yet — nothing to report until the first one runs."
+	}
+	if n == 0 {
+		return fmt.Sprintf("Nothing matches your rules right now (checked %s).", relativeTime(age))
+	}
+	return fmt.Sprintf("%d match%s right now — checked %s", n, pluralES(n), relativeTime(age))
+}
+
+func pluralES(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "es"
 }
 
 // historyLine states the price-history verdict, or nothing at all when the

@@ -26,6 +26,7 @@ const (
 	KindStatus
 	KindHelp
 	KindFields
+	KindNow
 )
 
 // Cmd is one parsed message. Which fields carry meaning depends on Kind: Rule
@@ -92,10 +93,14 @@ func Parse(text string) (Cmd, error) {
 		return Cmd{Kind: KindStatus}, nil
 	case "/help":
 		return Cmd{Kind: KindHelp}, nil
+	// Top-level rather than a /watch subcommand: /watch is the rule-editing
+	// namespace, and this reads inventory without touching a rule.
+	case "/now":
+		return Cmd{Kind: KindNow}, nil
 	case "/watch":
 		return parseWatch(args)
 	default:
-		return Cmd{}, fmt.Errorf("unknown command %q: expected /watch, /status or /help", head)
+		return Cmd{}, fmt.Errorf("unknown command %q: expected /now, /watch, /status or /help", head)
 	}
 }
 

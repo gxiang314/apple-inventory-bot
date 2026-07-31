@@ -5,19 +5,54 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/gxiang314/apple-inventory-bot/internal/chat"
 	"github.com/gxiang314/apple-inventory-bot/internal/config"
 	"github.com/gxiang314/apple-inventory-bot/internal/store"
 )
+
+// Refresher runs one scrape cycle on demand. *runner.Runner satisfies it.
+//
+// It is an interface for the usual reason — tests script it without a network —
+// but also because the command layer must not gain the ability to do anything
+// else to the runner. Triggering a cycle is the whole capability it needs.
+type Refresher interface {
+	RunOnce(ctx context.Context) error
+}
 
 // Executor runs parsed commands against the rule store.
 //
 // Seed is the watch.yml rule set, loaded by the caller — this package never
 // reads a file.
-
+//
+// Refresh, MaxAge and Now exist only for /now. All three are optional: with
+// Refresh nil the command still answers from stored data and still states its
+// age, it just cannot go and get a fresher one. Leaving them unset therefore
+// degrades the reply rather than breaking it.
 type Executor struct {
 	Store *store.Store
 	Seed  []config.Rule
+
+	// Refresh re-scrapes when stored data is older than MaxAge.
+	Refresh Refresher
+
+	// MaxAge is how old data may be before /now re-scrapes. The caller derives
+	// it from the cron interval, so a bot checking every 30 minutes does not
+	// claim that half-hour-old prices are current.
+	MaxAge time.Duration
+
+	// Now is the clock, injected so tests are deterministic. Nil means
+	// time.Now.
+	Now func() time.Time
+}
+
+// clock reads Now, falling back to the real one.
+func (e *Executor) clock() time.Time {
+	if e.Now == nil {
+		return time.Now()
+	}
+	return e.Now()
 }
 
 // Execute runs one command and returns the reply as PLAIN text.
@@ -34,6 +69,8 @@ func (e *Executor) Execute(ctx context.Context, c Cmd) (string, error) {
 		return e.list(ctx)
 	case KindFields:
 		return e.fields(ctx)
+	case KindNow:
+		return e.live(ctx)
 	case KindAdd:
 		return e.add(ctx, c.Rule)
 	case KindSet:
@@ -151,6 +188,108 @@ func (e *Executor) list(ctx context.Context) (string, error) {
 	}
 	fmt.Fprintf(&b, "%d rule%s total.", len(rules), plural(len(rules)))
 	return b.String(), nil
+}
+
+// live answers /now: what is on the grid matching your rules, right now.
+//
+// Stored rows are only as current as the last scrape, so this refreshes first
+// when they are older than MaxAge. That is what makes the answer "now" rather
+// than "whatever the database happens to hold" — the distinction matters most
+// on a bot whose cron is set to a long interval, where reading stored rows
+// silently reports prices from half an hour ago.
+//
+// A refresh that fails is not fatal: stale data plus an honest age beats an
+// error, because the machines listed were really on the grid at that time.
+func (e *Executor) live(ctx context.Context) (string, error) {
+	scrapedAt, ok, err := e.Store.LastScrape(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	if e.shouldRefresh(scrapedAt, ok) {
+		// The runner's own busy flag makes a concurrent cron tick a no-op, so a
+		// burst of /now cannot stack scrapes on top of each other.
+		if err := e.Refresh.RunOnce(ctx); err == nil {
+			scrapedAt, ok, err = e.Store.LastScrape(ctx)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+
+	listings, err := e.Store.ActiveListings(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	age := e.clock().Sub(scrapedAt)
+	// A clock that moved backwards, or a scrape recorded a moment ahead of it,
+	// would otherwise render as a negative age.
+	if age < 0 {
+		age = 0
+	}
+
+	items := make([]chat.LiveItem, 0, len(listings))
+	for _, l := range listings {
+		// Only mem and disk are pulled out: model, cpu and screen are already
+		// spelled out in the title Apple gives these machines.
+		mem, disk := specStorage(l.SpecKey)
+		it := chat.LiveItem{
+			Title: l.Title,
+			Price: l.Price,
+			URL:   l.URL,
+			Mem:   mem,
+			Disk:  disk,
+		}
+		// A missing price history is not worth failing the whole reply over:
+		// the listing itself is still the answer to the question asked.
+		if prev, moved, err := e.Store.PreviousPrice(ctx, l.PartNumber, l.Price); err == nil && moved {
+			it.Moved = true
+			it.WasPrice = prev.From
+			it.Changed = e.clock().Sub(prev.At)
+			if it.Changed < 0 {
+				it.Changed = 0
+			}
+		}
+		items = append(items, it)
+	}
+
+	// Plain text, never platform markup: Execute's contract is that the caller
+	// renders for its own platform, and a pre-escaped reply would be escaped
+	// twice on the way out. Currency is left empty — listing rows do not carry
+	// one, and the renderer falls back to the default store's, the same way
+	// sold notices do.
+	return chat.PlainRenderer{}.Live(items, age, ok, ""), nil
+}
+
+// shouldRefresh reports whether stored data is too old to answer /now with.
+//
+// A store that has never scraped is always refreshed when it can be: that is a
+// fresh install, where "no data yet" is a worse answer than waiting for one
+// cycle.
+func (e *Executor) shouldRefresh(scrapedAt time.Time, everScraped bool) bool {
+	if e.Refresh == nil || e.MaxAge <= 0 {
+		return false
+	}
+	if !everScraped {
+		return true
+	}
+	return e.clock().Sub(scrapedAt) > e.MaxAge
+}
+
+// specStorage pulls mem and disk back out of a spec key
+// (model|cpu|screen|mem|disk).
+//
+// A key of the wrong shape yields empties rather than panicking on an index: it
+// predates a migration or was hand-edited, and neither is worth failing a
+// read-only command over. Empty renders as "no spec line", which is also what a
+// Display legitimately produces.
+func specStorage(key string) (mem, disk string) {
+	parts := strings.Split(key, "|")
+	if len(parts) != 5 {
+		return "", ""
+	}
+	return parts[3], parts[4]
 }
 
 // fieldOrder is the order /watch fields lists dimensions: broadest first, so
@@ -355,6 +494,7 @@ func plural(n int) string {
 // guess that stores one nonsense value and silently matches nothing.
 const helpText = `Commands:
 
+/now — what matches your rules on the store right now
 /watch list — show every rule
 /watch fields — values that are in stock right now
 /watch add name=<name> [field=value ...] — create a rule

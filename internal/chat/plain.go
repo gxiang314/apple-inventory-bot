@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/gxiang314/apple-inventory-bot/internal/apple"
 	"github.com/gxiang314/apple-inventory-bot/internal/match"
@@ -62,6 +63,41 @@ func (PlainRenderer) Delisted(title string, price float64, url, currency string)
 // ParseFailure warns that Apple's page could not be parsed N times in a row.
 func (PlainRenderer) ParseFailure(consecutive int) string {
 	return parseFailureText(consecutive)
+}
+
+// Live renders the current matching stock, newest price move included.
+func (PlainRenderer) Live(items []LiveItem, age time.Duration, scraped bool, currency string) string {
+	if currency == "" {
+		currency = defaultCurrency
+	}
+	var b strings.Builder
+	b.WriteString(liveHeader(len(items), age, scraped))
+	for _, it := range items {
+		b.WriteString("\n\n" + it.Title + "\n")
+		b.WriteString(formatPrice(it.Price, currency))
+		if line := moveLine(it, currency); line != "" {
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+		if specs := specLine(it); specs != "" {
+			b.WriteString(specs + "\n")
+		}
+		b.WriteString(it.URL)
+	}
+	return b.String()
+}
+
+// specLine renders the memory and disk a listing carries, or nothing when it
+// carries neither — a Display has no memory to report.
+func specLine(it LiveItem) string {
+	var specs []string
+	if it.Mem != "" {
+		specs = append(specs, "RAM "+it.Mem)
+	}
+	if it.Disk != "" {
+		specs = append(specs, "SSD "+it.Disk)
+	}
+	return strings.Join(specs, " · ")
 }
 
 // Escape is the identity: a plain-text platform has no markup mode, so an

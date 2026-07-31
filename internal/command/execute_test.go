@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,287 @@ func TestStatusReportsRuleAndListingCounts(t *testing.T) {
 	if !strings.Contains(strings.ToLower(reply), "listing") {
 		t.Errorf("reply %q does not report the active listing count", reply)
 	}
+}
+
+// fakeRefresher records how many times a scrape was asked for, and can seed
+// stock as a real cycle would.
+type fakeRefresher struct {
+	calls int
+	err   error
+	onRun func()
+}
+
+func (f *fakeRefresher) RunOnce(context.Context) error {
+	f.calls++
+	if f.onRun != nil {
+		f.onRun()
+	}
+	return f.err
+}
+
+// atTime pins the executor's clock so ages are deterministic.
+func atTime(e *Executor, t time.Time) *Executor {
+	e.Now = func() time.Time { return t }
+	return e
+}
+
+func TestNowListsMatchingStock(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+
+	t.Run("lists what is on the grid, cheapest first", func(t *testing.T) {
+		// Given three machines in stock at different prices
+		e := newExecutor(t)
+		for _, s := range []struct {
+			part  string
+			key   string
+			price float64
+		}{
+			{"DEAR", "macbookpro|m4max|16inch|48gb|2tb", 90000},
+			{"CHEAP", "macbookneo|a18pro|13inch|16gb|256gb", 20000},
+			{"MID", "imac|m4|24inch|16gb|512gb", 42000},
+		} {
+			if err := e.Store.RecordSighting(context.Background(),
+				apple.Product{PartNumber: s.part, Title: s.part + " machine", Price: s.price, URL: "https://u/" + s.part},
+				s.key, base); err != nil {
+				t.Fatal(err)
+			}
+		}
+		atTime(e, base.Add(30*time.Second))
+
+		reply := run(t, e, "/now")
+
+		// Then all three appear, best offer first
+		if i, j := strings.Index(reply, "CHEAP"), strings.Index(reply, "DEAR"); i < 0 || j < 0 || i > j {
+			t.Errorf("listings are not cheapest-first:\n%s", reply)
+		}
+		if !strings.Contains(reply, "NT$20,000") {
+			t.Errorf("price is not rendered as money:\n%s", reply)
+		}
+		// And the spec carried by the key is shown
+		if !strings.Contains(reply, "RAM 16gb") {
+			t.Errorf("spec line missing:\n%s", reply)
+		}
+	})
+
+	t.Run("says how old the answer is", func(t *testing.T) {
+		// Given a scrape that happened five minutes ago
+		e := newExecutor(t)
+		if err := e.Store.RecordSighting(context.Background(),
+			apple.Product{PartNumber: "P", Title: "a machine", Price: 1000, URL: "u"},
+			"macbookpro|m4|14inch|16gb|512gb", base); err != nil {
+			t.Fatal(err)
+		}
+		atTime(e, base.Add(5*time.Minute))
+
+		reply := run(t, e, "/now")
+
+		// Then the reply states its own age rather than implying freshness.
+		// This is the difference between reporting stock and reporting stale
+		// stock as though it were current.
+		if !strings.Contains(reply, "5m ago") {
+			t.Errorf("reply does not state how old the data is:\n%s", reply)
+		}
+	})
+
+	t.Run("a store that never scraped says so", func(t *testing.T) {
+		// Given a fresh install with no refresher wired
+		e := atTime(newExecutor(t), base)
+
+		reply := run(t, e, "/now")
+
+		// Then it does not render an empty list as "nothing matches", which
+		// would read as a fact about the store rather than about the bot
+		if !strings.Contains(reply, "No check has completed yet") {
+			t.Errorf("never-scraped store did not explain itself:\n%s", reply)
+		}
+	})
+
+	t.Run("nothing in stock is stated as a fact about the store", func(t *testing.T) {
+		// Given a scrape ran but nothing matched, so listings are empty
+		e := newExecutor(t)
+		if err := e.Store.RecordSighting(context.Background(),
+			apple.Product{PartNumber: "GONE", Title: "sold", Price: 1000, URL: "u"},
+			"macbookpro|m4|14inch|16gb|512gb", base); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Store.MarkAbsent(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Store.Delist(context.Background(), 1, base); err != nil {
+			t.Fatal(err)
+		}
+		atTime(e, base.Add(time.Minute))
+
+		reply := run(t, e, "/now")
+
+		if !strings.Contains(reply, "Nothing matches") {
+			t.Errorf("empty result not explained:\n%s", reply)
+		}
+		// And it still says when that was true
+		if !strings.Contains(reply, "ago") {
+			t.Errorf("empty result carries no timestamp:\n%s", reply)
+		}
+	})
+}
+
+func TestNowShowsPriceMoves(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	record := func(t *testing.T, e *Executor, price float64, at time.Time) {
+		t.Helper()
+		err := e.Store.RecordSighting(context.Background(),
+			apple.Product{PartNumber: "P", Title: "a machine", Price: price, URL: "u"},
+			"macbookpro|m4pro|16inch|48gb|1tb", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("a price drop shows the old price and when it moved", func(t *testing.T) {
+		// Given a machine that fell from 78000 to 73600 two hours ago
+		e := newExecutor(t)
+		record(t, e, 78000, base)
+		record(t, e, 73600, base.Add(4*time.Hour))
+		atTime(e, base.Add(6*time.Hour))
+
+		reply := run(t, e, "/now")
+
+		// Then the move is visible without opening anything
+		if !strings.Contains(reply, "↓") {
+			t.Errorf("drop not marked with a direction:\n%s", reply)
+		}
+		if !strings.Contains(reply, "NT$78,000") {
+			t.Errorf("old price missing, so the drop has no baseline:\n%s", reply)
+		}
+		if !strings.Contains(reply, "2h ago") {
+			t.Errorf("change time missing or wrong:\n%s", reply)
+		}
+	})
+
+	t.Run("a price rise is marked as a rise", func(t *testing.T) {
+		// Given a machine that went up
+		e := newExecutor(t)
+		record(t, e, 50000, base)
+		record(t, e, 55000, base.Add(2*time.Hour))
+		atTime(e, base.Add(3*time.Hour))
+
+		reply := run(t, e, "/now")
+
+		if !strings.Contains(reply, "↑") {
+			t.Errorf("rise not marked:\n%s", reply)
+		}
+	})
+
+	t.Run("an unchanged price shows no move at all", func(t *testing.T) {
+		// Given a machine seen twice at the same price
+		e := newExecutor(t)
+		record(t, e, 50000, base)
+		record(t, e, 50000, base.Add(3*time.Hour))
+		atTime(e, base.Add(4*time.Hour))
+
+		reply := run(t, e, "/now")
+
+		// Then no arrow: a steady price must not render as a move of zero
+		if strings.Contains(reply, "↓") || strings.Contains(reply, "↑") {
+			t.Errorf("unchanged price rendered as a move:\n%s", reply)
+		}
+	})
+}
+
+func TestNowRefreshesWhenDataIsStale(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	seed := func(t *testing.T, e *Executor, at time.Time) {
+		t.Helper()
+		err := e.Store.RecordSighting(context.Background(),
+			apple.Product{PartNumber: "P", Title: "a machine", Price: 1000, URL: "u"},
+			"macbookpro|m4|14inch|16gb|512gb", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("fresh data is served without hitting the network", func(t *testing.T) {
+		// Given data younger than one cron interval
+		e := newExecutor(t)
+		seed(t, e, base)
+		f := &fakeRefresher{}
+		e.Refresh, e.MaxAge = f, time.Minute
+		atTime(e, base.Add(20*time.Second))
+
+		run(t, e, "/now")
+
+		// Then no scrape is triggered: repeated /now must not hammer Apple
+		if f.calls != 0 {
+			t.Errorf("refreshed %d times on fresh data, want 0", f.calls)
+		}
+	})
+
+	t.Run("stale data triggers exactly one refresh", func(t *testing.T) {
+		// Given data older than the interval
+		e := newExecutor(t)
+		seed(t, e, base)
+		f := &fakeRefresher{}
+		e.Refresh, e.MaxAge = f, time.Minute
+		atTime(e, base.Add(10*time.Minute))
+
+		run(t, e, "/now")
+
+		if f.calls != 1 {
+			t.Errorf("refreshed %d times on stale data, want 1", f.calls)
+		}
+	})
+
+	t.Run("a never-scraped store refreshes rather than reporting nothing", func(t *testing.T) {
+		// Given a fresh install — exactly when someone runs /now first
+		e := newExecutor(t)
+		f := &fakeRefresher{}
+		f.onRun = func() { seed(t, e, base) }
+		e.Refresh, e.MaxAge = f, time.Minute
+		atTime(e, base)
+
+		reply := run(t, e, "/now")
+
+		if f.calls != 1 {
+			t.Errorf("refreshed %d times on an empty store, want 1", f.calls)
+		}
+		// And the freshly-scraped machine is in the answer
+		if !strings.Contains(reply, "a machine") {
+			t.Errorf("refreshed data did not reach the reply:\n%s", reply)
+		}
+	})
+
+	t.Run("a failed refresh still answers from stored data", func(t *testing.T) {
+		// Given stale data and a scrape that fails — Apple down, network gone
+		e := newExecutor(t)
+		seed(t, e, base)
+		f := &fakeRefresher{err: errors.New("apple unreachable")}
+		e.Refresh, e.MaxAge = f, time.Minute
+		atTime(e, base.Add(10*time.Minute))
+
+		reply := run(t, e, "/now")
+
+		// Then the reply is the stored answer with an honest age, not an error:
+		// those machines really were on the grid ten minutes ago
+		if !strings.Contains(reply, "a machine") {
+			t.Errorf("failed refresh lost the stored answer:\n%s", reply)
+		}
+		if !strings.Contains(reply, "10m ago") {
+			t.Errorf("failed refresh did not report the true age:\n%s", reply)
+		}
+	})
+
+	t.Run("without a refresher it still answers, stating the age", func(t *testing.T) {
+		// Given no refresher wired at all
+		e := newExecutor(t)
+		seed(t, e, base)
+		atTime(e, base.Add(2*time.Hour))
+
+		reply := run(t, e, "/now")
+
+		// Then the command degrades to a stored read rather than breaking
+		if !strings.Contains(reply, "2h ago") {
+			t.Errorf("no-refresher path lost the age:\n%s", reply)
+		}
+	})
 }
 
 func TestHelpListsEveryCommand(t *testing.T) {

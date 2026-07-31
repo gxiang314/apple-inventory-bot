@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gxiang314/apple-inventory-bot/internal/apple"
+	"github.com/gxiang314/apple-inventory-bot/internal/command"
 	"github.com/gxiang314/apple-inventory-bot/internal/config"
 	"github.com/gxiang314/apple-inventory-bot/internal/runner"
 	"github.com/gxiang314/apple-inventory-bot/internal/store"
@@ -696,6 +697,88 @@ func TestWithTooLittleHistoryTheMessageMakesNoHistoricalClaim(t *testing.T) {
 			t.Errorf("the alert claimed %q on too little history:\n%s", mustNotSay, block)
 		}
 	}
+}
+
+func TestNowReportsWhatIsOnTheGridWithItsAge(t *testing.T) {
+	srv := httptest.NewServer(gridHandler(t))
+	defer srv.Close()
+
+	// exec builds the command executor over the world's store and clock, wired
+	// to the same runner the cron drives — the production shape.
+	exec := func(w *world, maxAge time.Duration) *command.Executor {
+		return &command.Executor{
+			Store:   w.store,
+			Refresh: w.runner,
+			MaxAge:  maxAge,
+			Now:     func() time.Time { return w.clock },
+		}
+	}
+	ask := func(t *testing.T, e *command.Executor) string {
+		t.Helper()
+		cmd, err := command.Parse("/now")
+		if err != nil {
+			t.Fatalf("Parse(/now): %v", err)
+		}
+		out, err := e.Execute(context.Background(), cmd)
+		if err != nil {
+			t.Fatalf("Execute(/now): %v", err)
+		}
+		return out
+	}
+
+	t.Run("reports the machines a cycle just matched", func(t *testing.T) {
+		// Given a broad rule and one completed cycle
+		world := newWorld(t, srv.URL, config.Rule{Name: "all", Expect: 100000, Over: 100})
+		world.runOnce(t)
+
+		// When the owner asks what is on the grid
+		reply := ask(t, exec(world, time.Hour))
+
+		// Then the machines from that cycle are listed with real prices
+		if !strings.Contains(reply, "NT$73,600") {
+			t.Errorf("the M4 Pro machine is missing from /now:\n%s", reply)
+		}
+		if !strings.Contains(reply, "match") {
+			t.Errorf("reply does not head with a match count:\n%s", reply)
+		}
+		// And the answer carries its own age rather than implying freshness
+		if !strings.Contains(reply, "ago") && !strings.Contains(reply, "just now") {
+			t.Errorf("reply does not state how old the data is:\n%s", reply)
+		}
+	})
+
+	t.Run("stale data is refreshed before answering", func(t *testing.T) {
+		// Given a cycle that ran, then an hour of silence — longer than the
+		// freshness window, so the stored answer can no longer be called "now"
+		world := newWorld(t, srv.URL, config.Rule{Name: "all", Expect: 100000, Over: 100})
+		world.runOnce(t)
+		world.clock = world.clock.Add(time.Hour)
+
+		// When /now is asked with a one-minute window
+		reply := ask(t, exec(world, time.Minute))
+
+		// Then it re-scraped rather than serving hour-old prices: the age is
+		// reset, not an hour
+		if strings.Contains(reply, "1h ago") {
+			t.Errorf("/now served hour-old data instead of refreshing:\n%s", reply)
+		}
+		if !strings.Contains(reply, "NT$73,600") {
+			t.Errorf("refreshed reply lost the listings:\n%s", reply)
+		}
+	})
+
+	t.Run("a bot that has never scraped says so rather than claiming an empty store", func(t *testing.T) {
+		// Given a bot that has never completed a cycle, and no refresher
+		world := newWorld(t, srv.URL, config.Rule{Name: "all", Expect: 100000, Over: 100})
+		e := &command.Executor{Store: world.store, Now: func() time.Time { return world.clock }}
+
+		reply := ask(t, e)
+
+		// Then the reply is about the bot, not about Apple's inventory
+		if !strings.Contains(reply, "No check has completed yet") {
+			t.Errorf("never-scraped bot implied the store was empty:\n%s", reply)
+		}
+	})
 }
 
 func TestTheChipCanBeFilteredOnEvenThoughAppleDoesNotPublishIt(t *testing.T) {

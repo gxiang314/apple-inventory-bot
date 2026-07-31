@@ -133,6 +133,14 @@ func applyFields(r *config.Rule, kv map[string]string) error {
 			if err := checkValue(field, v); err != nil {
 				return err
 			}
+			// A comma here is refused rather than stored. These fields match
+			// exactly, so "macbookpro,imac" is not "either" — it is one value no
+			// product ever has, and the rule would sit there matching nothing
+			// while looking deliberate. The error names the fields that do take
+			// lists, because wanting "either" is the reasonable thing to want.
+			if strings.Contains(v, ",") {
+				return fmt.Errorf("%s takes a single value, got %q: only cpu, mem, disk and keywords accept comma-separated lists", field, v)
+			}
 			// Normalized exactly as the YAML loader normalizes: product values
 			// are lowercase and the match is exact, so "MacBookPro" stored
 			// verbatim is a rule that silently never fires.
@@ -141,12 +149,20 @@ func applyFields(r *config.Rule, kv map[string]string) error {
 			} else {
 				r.Screen = config.NormalizeValue(v)
 			}
-		case "mem", "disk", "keywords":
+		case "cpu", "mem", "disk", "keywords":
 			list, err := parseList(field, v)
 			if err != nil {
 				return err
 			}
 			switch field {
+			case "cpu":
+				// Spaces stripped as well as lowercased, matching the parser:
+				// the chip "M4 Pro" is stored "m4pro", and a user who types the
+				// name as Apple writes it must reach the same value.
+				for i, s := range list {
+					list[i] = strings.ReplaceAll(config.NormalizeValue(s), " ", "")
+				}
+				r.CPU = list
 			case "mem":
 				r.Mem = normalizeList(list)
 			case "disk":

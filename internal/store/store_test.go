@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,160 @@ func TestPriceBand(t *testing.T) {
 		// Then the cheap other-bucket price is invisible
 		if h.Samples != 1 || h.Low != 900 {
 			t.Errorf("History = %+v, want Samples 1 Low 900", h)
+		}
+	})
+}
+
+func TestFieldValues(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("splits spec keys into per-field distinct values", func(t *testing.T) {
+		// Given two machines that differ in chip, screen and memory
+		s := newStore(t)
+		for _, sighting := range []struct{ part, key string }{
+			{"A", "macbookpro|m4pro|14inch|24gb|1tb"},
+			{"B", "macbookpro|m4max|16inch|48gb|1tb"},
+		} {
+			if err := s.RecordSighting(ctx, prod(sighting.part, 1000), sighting.key, base); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// When the filterable values are read
+		got, err := s.FieldValues(ctx)
+		if err != nil {
+			t.Fatalf("FieldValues: %v", err)
+		}
+
+		// Then each dimension carries its distinct values, sorted, deduped
+		for _, want := range []struct {
+			field string
+			vals  []string
+		}{
+			{"model", []string{"macbookpro"}},
+			{"cpu", []string{"m4max", "m4pro"}},
+			{"screen", []string{"14inch", "16inch"}},
+			{"mem", []string{"24gb", "48gb"}},
+			{"disk", []string{"1tb"}},
+		} {
+			if !reflect.DeepEqual(got[want.field], want.vals) {
+				t.Errorf("%s = %v, want %v", want.field, got[want.field], want.vals)
+			}
+		}
+	})
+
+	t.Run("sizes are ordered by magnitude, not alphabetically", func(t *testing.T) {
+		// Given capacities whose alphabetical order is wrong for a human
+		// scanning the list — "1tb" sorts before "256gb", "2tb" before "512gb"
+		s := newStore(t)
+		for i, key := range []string{
+			"macbookpro|m4|14inch|16gb|256gb",
+			"macbookpro|m4|14inch|24gb|512gb",
+			"macbookpro|m4pro|16inch|48gb|1tb",
+			"macbookpro|m4max|16inch|128gb|2tb",
+		} {
+			if err := s.RecordSighting(ctx, prod(string(rune('A'+i)), 1000), key, base); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, err := s.FieldValues(ctx)
+		if err != nil {
+			t.Fatalf("FieldValues: %v", err)
+		}
+
+		// Then each list reads smallest to largest, across unit boundaries
+		if want := []string{"256gb", "512gb", "1tb", "2tb"}; !reflect.DeepEqual(got["disk"], want) {
+			t.Errorf("disk = %v, want %v", got["disk"], want)
+		}
+		if want := []string{"16gb", "24gb", "48gb", "128gb"}; !reflect.DeepEqual(got["mem"], want) {
+			t.Errorf("mem = %v, want %v", got["mem"], want)
+		}
+		if want := []string{"14inch", "16inch"}; !reflect.DeepEqual(got["screen"], want) {
+			t.Errorf("screen = %v, want %v", got["screen"], want)
+		}
+		// And values with no size in them stay alphabetical
+		if want := []string{"m4", "m4max", "m4pro"}; !reflect.DeepEqual(got["cpu"], want) {
+			t.Errorf("cpu = %v, want %v", got["cpu"], want)
+		}
+	})
+
+	t.Run("empty segments are not values", func(t *testing.T) {
+		// Given a Display, which has no chip, memory or disk
+		s := newStore(t)
+		if err := s.RecordSighting(ctx, prod("D", 1000), "display||27inch||", base); err != nil {
+			t.Fatal(err)
+		}
+
+		// When the values are read
+		got, err := s.FieldValues(ctx)
+		if err != nil {
+			t.Fatalf("FieldValues: %v", err)
+		}
+
+		// Then absent dimensions yield nothing: empty means "unknown", and
+		// offering "" as a filter value would be offering a filter that matches
+		// only the products nobody knows the spec of
+		for _, field := range []string{"cpu", "mem", "disk"} {
+			if len(got[field]) != 0 {
+				t.Errorf("%s = %v, want no values", field, got[field])
+			}
+		}
+		if !reflect.DeepEqual(got["screen"], []string{"27inch"}) {
+			t.Errorf("screen = %v, want [27inch]", got["screen"])
+		}
+	})
+
+	t.Run("delisted stock is excluded", func(t *testing.T) {
+		// Given one machine that is still listed and one that has sold
+		s := newStore(t)
+		for _, sighting := range []struct{ part, key string }{
+			{"A", "macbookpro|m4pro|14inch|24gb|1tb"},
+			{"GONE", "imac|m4|24inch|16gb|512gb"},
+		} {
+			if err := s.RecordSighting(ctx, prod(sighting.part, 1000), sighting.key, base); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// When one is delisted
+		if err := s.MarkAbsent(ctx, []string{"A"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Delist(ctx, 1, base); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := s.FieldValues(ctx)
+		if err != nil {
+			t.Fatalf("FieldValues: %v", err)
+		}
+
+		// Then its values are gone: the question is "what can I filter on
+		// right now", and sold stock would offer values matching nothing
+		if !reflect.DeepEqual(got["model"], []string{"macbookpro"}) {
+			t.Errorf("model = %v, want only the still-listed machine", got["model"])
+		}
+		if len(got["cpu"]) != 1 || got["cpu"][0] != "m4pro" {
+			t.Errorf("cpu = %v, want only [m4pro]", got["cpu"])
+		}
+	})
+
+	t.Run("an empty store yields no values rather than an error", func(t *testing.T) {
+		// Given a database that has never scraped
+		s := newStore(t)
+
+		// When the values are read
+		got, err := s.FieldValues(ctx)
+		if err != nil {
+			t.Fatalf("FieldValues on empty store: %v", err)
+		}
+
+		// Then every field is present but empty, so callers can say "not yet"
+		// rather than distinguishing nil from missing
+		for _, field := range []string{"model", "cpu", "screen", "mem", "disk"} {
+			if len(got[field]) != 0 {
+				t.Errorf("%s = %v, want empty", field, got[field])
+			}
 		}
 	})
 }

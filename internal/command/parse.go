@@ -25,6 +25,7 @@ const (
 	KindClear
 	KindStatus
 	KindHelp
+	KindFields
 )
 
 // Cmd is one parsed message. Which fields carry meaning depends on Kind: Rule
@@ -39,7 +40,12 @@ type Cmd struct {
 
 // fieldNames is every key accepted in add/set, in the order help lists them.
 // Parsing and the help text read from one list so they cannot drift apart.
-var fieldNames = []string{"name", "model", "screen", "mem", "disk", "keywords", "expect", "under", "over"}
+var fieldNames = []string{"name", "model", "cpu", "screen", "mem", "disk", "keywords", "expect", "under", "over"}
+
+// multiValued is the set of fields taking a comma-separated list. The rest hold
+// one value, and a comma in them is a mistake worth naming (see checkSingle):
+// "model=macbookpro,imac" is stored verbatim and then matches nothing at all.
+var multiValued = map[string]bool{"cpu": true, "mem": true, "disk": true, "keywords": true}
 
 func knownField(k string) bool {
 	for _, f := range fieldNames {
@@ -95,13 +101,15 @@ func Parse(text string) (Cmd, error) {
 
 func parseWatch(args []string) (Cmd, error) {
 	if len(args) == 0 {
-		return Cmd{}, fmt.Errorf("/watch needs a subcommand: expected list, add, rm, set, seed or clear")
+		return Cmd{}, fmt.Errorf("/watch needs a subcommand: expected list, fields, add, rm, set, seed or clear")
 	}
 	sub, rest := args[0], args[1:]
 
 	switch sub {
 	case "list":
 		return Cmd{Kind: KindList}, nil
+	case "fields":
+		return Cmd{Kind: KindFields}, nil
 	case "clear":
 		return Cmd{Kind: KindClear}, nil
 	case "seed":
@@ -113,7 +121,7 @@ func parseWatch(args []string) (Cmd, error) {
 	case "set":
 		return parseSet(rest)
 	default:
-		return Cmd{}, fmt.Errorf("unknown subcommand %q: expected list, add, rm, set, seed or clear", sub)
+		return Cmd{}, fmt.Errorf("unknown subcommand %q: expected list, fields, add, rm, set, seed or clear", sub)
 	}
 }
 

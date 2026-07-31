@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gxiang314/apple-inventory-bot/internal/apple"
 	"github.com/gxiang314/apple-inventory-bot/internal/config"
 	"github.com/gxiang314/apple-inventory-bot/internal/store"
 )
@@ -371,9 +373,158 @@ func TestHelpListsEveryCommand(t *testing.T) {
 	// When help is asked for
 	reply := run(t, e, "/help")
 	// Then every command the parser accepts is documented
-	for _, want := range []string{"/watch list", "/watch add", "/watch rm", "/watch set", "/watch seed", "/watch clear", "/status", "/help"} {
+	for _, want := range []string{"/watch list", "/watch fields", "/watch add", "/watch rm", "/watch set", "/watch seed", "/watch clear", "/status", "/help"} {
 		if !strings.Contains(reply, want) {
 			t.Errorf("help reply is missing %q:\n%s", want, reply)
 		}
 	}
+}
+
+func TestHelpDocumentsEveryField(t *testing.T) {
+	// Given any store
+	e := newExecutor(t)
+	// When help is asked for
+	reply := run(t, e, "/help")
+
+	t.Run("every accepted field is listed", func(t *testing.T) {
+		// Then a user can discover each one without reading the source
+		for _, f := range fieldNames {
+			if f == "name" {
+				continue // shown in the add/set syntax lines, not the table
+			}
+			if !strings.Contains(reply, f) {
+				t.Errorf("help does not document field %q:\n%s", f, reply)
+			}
+		}
+	})
+
+	t.Run("it says which fields take lists", func(t *testing.T) {
+		// Given the syntax alone cannot express that model is single-valued
+		// while mem is a list, the reply must say so in words
+		if !strings.Contains(reply, "one value") {
+			t.Error("help never says which fields take a single value")
+		}
+		if !strings.Contains(reply, "any-of") {
+			t.Error("help never says which fields accept a list")
+		}
+		// And keywords being ALL rather than any-of is the surprising case
+		if !strings.Contains(reply, "ALL") {
+			t.Error("help does not distinguish keywords (all must match) from any-of lists")
+		}
+	})
+}
+
+// seedStock records one in-stock listing so field-value lookups have something
+// to report. specKey is model|cpu|screen|mem|disk, as match.SpecKey builds it.
+func seedStock(t *testing.T, e *Executor, part, specKey string) {
+	t.Helper()
+	err := e.Store.RecordSighting(context.Background(),
+		apple.Product{PartNumber: part, Title: "t", Price: 1000, URL: "u"},
+		specKey, time.Unix(1000, 0))
+	if err != nil {
+		t.Fatalf("seed stock: %v", err)
+	}
+}
+
+func TestFieldsListsWhatIsInStock(t *testing.T) {
+	t.Run("it reports the distinct value of every dimension", func(t *testing.T) {
+		// Given two machines differing in chip and memory
+		e := newExecutor(t)
+		seedStock(t, e, "P1", "macbookpro|m4pro|14inch|24gb|1tb")
+		seedStock(t, e, "P2", "macbookpro|m4max|16inch|48gb|1tb")
+
+		// When the values are asked for
+		reply := run(t, e, "/watch fields")
+
+		// Then every value in stock is offered
+		for _, want := range []string{"macbookpro", "m4pro", "m4max", "14inch", "16inch", "24gb", "48gb", "1tb"} {
+			if !strings.Contains(reply, want) {
+				t.Errorf("fields reply is missing %q:\n%s", want, reply)
+			}
+		}
+	})
+
+	t.Run("empty segments are not offered as values", func(t *testing.T) {
+		// Given a Display, which has no chip, memory or disk at all
+		e := newExecutor(t)
+		seedStock(t, e, "D1", "display||27inch||")
+
+		// When the values are asked for
+		reply := run(t, e, "/watch fields")
+
+		// Then the dimensions it does not have are absent rather than blank:
+		// an empty value means "unknown", never something to filter on
+		if strings.Contains(reply, "cpu") {
+			t.Errorf("fields offered a cpu value for a Display-only store:\n%s", reply)
+		}
+		if !strings.Contains(reply, "27inch") {
+			t.Errorf("fields dropped the one real value it had:\n%s", reply)
+		}
+	})
+
+	t.Run("a store that has never scraped says so", func(t *testing.T) {
+		// Given a fresh install, which is exactly when someone asks
+		e := newExecutor(t)
+
+		// When the values are asked for
+		reply := run(t, e, "/watch fields")
+
+		// Then it explains the emptiness rather than printing a bare list,
+		// which would read as "there are no filters"
+		if !strings.Contains(strings.ToLower(reply), "nothing is in stock") {
+			t.Errorf("empty-store reply does not explain itself:\n%s", reply)
+		}
+	})
+}
+
+func TestUnmatchedValuesWarnButDoNotBlock(t *testing.T) {
+	t.Run("a rule naming nothing in stock is still created, with a warning", func(t *testing.T) {
+		// Given a store holding only M4 Pro machines
+		e := newExecutor(t)
+		seedStock(t, e, "P1", "macbookpro|m4pro|14inch|24gb|1tb")
+
+		// When a rule asks for a chip that is not in stock — which is what
+		// both a typo and a legitimate "waiting for it" look like
+		reply := run(t, e, "/watch add name=future model=macbookpro cpu=m5ultra")
+
+		// Then the rule is created: watching for absent stock is the point
+		if !strings.Contains(reply, "Added rule") {
+			t.Fatalf("rule naming unstocked values was refused:\n%s", reply)
+		}
+		if got := run(t, e, "/watch list"); !strings.Contains(got, "future") {
+			t.Errorf("rule was not persisted:\n%s", got)
+		}
+		// And the reply flags it, because a silent typo stays silent for days
+		if !strings.Contains(reply, "cpu=m5ultra") {
+			t.Errorf("reply does not name the unmatched value:\n%s", reply)
+		}
+	})
+
+	t.Run("a rule matching stock gets no warning", func(t *testing.T) {
+		// Given a store holding an M4 Pro
+		e := newExecutor(t)
+		seedStock(t, e, "P1", "macbookpro|m4pro|14inch|24gb|1tb")
+
+		// When a rule names values that are in stock
+		reply := run(t, e, "/watch add name=now model=macbookpro cpu=m4pro mem=24gb")
+
+		// Then nothing is flagged — a warning on a correct rule is noise
+		if strings.Contains(reply, "⚠") {
+			t.Errorf("correct rule was warned about:\n%s", reply)
+		}
+	})
+
+	t.Run("an empty store warns about nothing", func(t *testing.T) {
+		// Given a fresh install with no stock recorded
+		e := newExecutor(t)
+
+		// When any rule is added
+		reply := run(t, e, "/watch add name=first model=macbookpro cpu=m4pro")
+
+		// Then it is not warned about: with nothing to compare against, every
+		// value would be "unmatched", which is noise rather than signal
+		if strings.Contains(reply, "⚠") {
+			t.Errorf("rule was warned about against an empty store:\n%s", reply)
+		}
+	})
 }

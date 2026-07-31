@@ -14,6 +14,7 @@ import (
 //
 // Seed is the watch.yml rule set, loaded by the caller — this package never
 // reads a file.
+
 type Executor struct {
 	Store *store.Store
 	Seed  []config.Rule
@@ -31,6 +32,8 @@ func (e *Executor) Execute(ctx context.Context, c Cmd) (string, error) {
 		return helpText, nil
 	case KindList:
 		return e.list(ctx)
+	case KindFields:
+		return e.fields(ctx)
 	case KindAdd:
 		return e.add(ctx, c.Rule)
 	case KindSet:
@@ -80,7 +83,7 @@ func (e *Executor) add(ctx context.Context, r config.Rule) (string, error) {
 	if err := e.Store.PutRule(ctx, r); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Added rule %q.\n%s", r.Name, describe(r)), nil
+	return fmt.Sprintf("Added rule %q.\n%s%s", r.Name, describe(r), warn(e.unmatched(ctx, r))), nil
 }
 
 func (e *Executor) set(ctx context.Context, name string, kv map[string]string) (string, error) {
@@ -119,7 +122,7 @@ func (e *Executor) set(ctx context.Context, name string, kv map[string]string) (
 	if err := e.Store.PutRule(ctx, updated); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Updated rule %q.\n%s", updated.Name, describe(updated)), nil
+	return fmt.Sprintf("Updated rule %q.\n%s%s", updated.Name, describe(updated), warn(e.unmatched(ctx, updated))), nil
 }
 
 func (e *Executor) remove(ctx context.Context, name string) (string, error) {
@@ -148,6 +151,112 @@ func (e *Executor) list(ctx context.Context) (string, error) {
 	}
 	fmt.Fprintf(&b, "%d rule%s total.", len(rules), plural(len(rules)))
 	return b.String(), nil
+}
+
+// fieldOrder is the order /watch fields lists dimensions: broadest first, so
+// the reply reads as a narrowing sequence rather than an alphabetical dump.
+var fieldOrder = []string{"model", "cpu", "screen", "mem", "disk"}
+
+// fields answers "what can I actually filter on", from what is in stock right
+// now rather than from a list maintained by hand. A hardcoded table is wrong
+// the moment Apple ships a chip, which is exactly when someone reads it.
+func (e *Executor) fields(ctx context.Context) (string, error) {
+	vals, err := e.Store.FieldValues(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	b.WriteString("Values currently in stock:\n\n")
+	var any bool
+	for _, f := range fieldOrder {
+		if len(vals[f]) == 0 {
+			continue
+		}
+		any = true
+		mark := " (one only)"
+		if multiValued[f] {
+			mark = " (comma-separated, any-of)"
+		}
+		fmt.Fprintf(&b, "%s%s\n  %s\n", f, mark, strings.Join(vals[f], ", "))
+	}
+	if !any {
+		// A fresh install has not scraped yet, which is precisely when someone
+		// runs this. Saying so beats printing an empty list that reads as "no
+		// filters exist".
+		return "Nothing is in stock yet, so there are no values to list.\n" +
+			"The bot fills this in after its first check — try again in a minute.", nil
+	}
+	b.WriteString("\nkeywords is free text matched against the title, and ALL of them must appear.\n")
+	b.WriteString("These are what is in stock now, not everything Apple makes — a rule may name a value that is out of stock.")
+	return b.String(), nil
+}
+
+// unmatched returns the filter values in r that nothing currently in stock
+// carries, as "field=value" strings.
+//
+// This is a warning and never a rejection. Watching for something not yet
+// listed is the entire point of the bot, so refusing an unseen value would
+// block the main use case. But a value that matches nothing is also exactly
+// what a typo looks like — and a typo'd rule fails silently, staying quiet for
+// days while looking correctly configured. Saying so at the moment it is typed
+// is the only cheap point of contact.
+func (e *Executor) unmatched(ctx context.Context, r config.Rule) []string {
+	vals, err := e.Store.FieldValues(ctx)
+	if err != nil {
+		return nil // A warning is not worth failing the command over.
+	}
+	// Nothing in stock means nothing to compare against; every value would be
+	// reported unmatched, which is noise rather than a signal.
+	var total int
+	for _, f := range fieldOrder {
+		total += len(vals[f])
+	}
+	if total == 0 {
+		return nil
+	}
+
+	has := func(field, v string) bool {
+		for _, known := range vals[field] {
+			if known == v {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []string
+	for _, f := range []struct {
+		name string
+		vals []string
+	}{
+		{"model", single(r.Model)}, {"screen", single(r.Screen)},
+		{"cpu", r.CPU}, {"mem", r.Mem}, {"disk", r.Disk},
+	} {
+		for _, v := range f.vals {
+			if !has(f.name, v) {
+				out = append(out, f.name+"="+v)
+			}
+		}
+	}
+	return out
+}
+
+func single(v string) []string {
+	if v == "" {
+		return nil
+	}
+	return []string{v}
+}
+
+// warn renders the trailing advisory for a rule that was accepted but may not
+// do what the user meant.
+func warn(unmatched []string) string {
+	if len(unmatched) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n\n⚠ Nothing in stock matches %s. That is fine if you are waiting for it — "+
+		"but check /watch fields for a typo.", strings.Join(unmatched, " and "))
 }
 
 func (e *Executor) seed(ctx context.Context, force bool) (string, error) {
@@ -204,7 +313,7 @@ func describe(r config.Rule) string {
 	for _, f := range []struct {
 		label string
 		value []string
-	}{{"mem", r.Mem}, {"disk", r.Disk}, {"keywords", r.Keywords}} {
+	}{{"cpu", r.CPU}, {"mem", r.Mem}, {"disk", r.Disk}, {"keywords", r.Keywords}} {
 		if len(f.value) > 0 {
 			filters = append(filters, f.label+"="+strings.Join(f.value, ","))
 		}
@@ -239,18 +348,42 @@ func plural(n int) string {
 }
 
 // helpText documents every command Parse accepts.
+//
+// The field table carries a cardinality column because that is the question the
+// syntax cannot answer: model and screen hold one value while cpu, mem and disk
+// take lists, and "model=macbookpro,imac" is otherwise a reasonable-looking
+// guess that stores one nonsense value and silently matches nothing.
 const helpText = `Commands:
 
 /watch list — show every rule
-/watch add name=<name> [model=..] [screen=..] [mem=a,b] [disk=a,b] [keywords=x,y] [expect=N] [under=N] [over=N]
+/watch fields — values that are in stock right now
+/watch add name=<name> [field=value ...] — create a rule
+/watch set <name> <field>=<value> [...] — change an existing rule
 /watch rm <name> — delete a rule
-/watch set <name> <field>=<value> [...] — change fields of an existing rule
 /watch seed — add any watch.yml rules that are missing
 /watch seed --force — replace every rule with watch.yml
 /watch clear — delete every rule
 /status — rule and listing counts
 /help — this message
 
-expect is the price you consider fair. under and over are percentages of it:
-under is how far below expect counts as a deal, over is how far above is
-silenced entirely.`
+Fields:
+
+  model     one value    macbookpro, macbookair, imac, display …
+  cpu       list, any-of m4, m4pro, m4max, a18pro …
+  screen    one value    13inch, 14inch, 16inch, 24inch …
+  mem       list, any-of 16gb, 24gb, 32gb, 48gb …
+  disk      list, any-of 512gb, 1tb, 2tb …
+  keywords  list, ALL    free text matched inside the title
+  expect    number       the price you consider fair
+  under     number       percent below expect that counts as a deal
+  over      number       percent above expect that is silenced
+
+"list, any-of" means mem=24gb,32gb matches either. keywords is the exception:
+every keyword must appear. model and screen take exactly one value — a comma
+in them is a typo, not an or.
+
+Run /watch fields for the values actually in stock; the ones above are examples
+and Apple's lineup changes.
+
+Example:
+/watch add name=mbp14 model=macbookpro cpu=m4pro screen=14inch mem=24gb,32gb expect=60000 under=10`

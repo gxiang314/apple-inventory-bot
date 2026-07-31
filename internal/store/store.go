@@ -20,6 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -317,6 +320,103 @@ func (s *Store) ActiveCount(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("active count: %w", err)
 	}
 	return int(n), nil
+}
+
+// FieldValues returns the distinct value of each filterable dimension across
+// every listing currently in stock, keyed by field name ("model", "cpu",
+// "screen", "mem", "disk") and sorted within each field.
+//
+// The values come from spec_key rather than from columns of their own: it is
+// already model|cpu|screen|mem|disk, normalized by exactly the same rules that
+// normalize a filter typed in chat, so what comes out is directly comparable to
+// what a user would type. A parallel set of columns would be a second copy of
+// the same facts, free to disagree with the first.
+//
+// Only listings still present are considered. The answer is meant to be "what
+// can I filter on right now", and delisted stock would offer values that match
+// nothing — which is the confusion this exists to remove.
+func (s *Store) FieldValues(ctx context.Context) (map[string][]string, error) {
+	var keys []string
+	err := s.db.WithContext(ctx).Model(&Listing{}).
+		Where("delisted_at IS NULL").
+		Distinct().Pluck("spec_key", &keys).Error
+	if err != nil {
+		return nil, fmt.Errorf("field values: %w", err)
+	}
+
+	fields := []string{"model", "cpu", "screen", "mem", "disk"}
+	seen := make(map[string]map[string]bool, len(fields))
+	for _, f := range fields {
+		seen[f] = map[string]bool{}
+	}
+	for _, key := range keys {
+		parts := strings.Split(key, "|")
+		// A key of the wrong shape predates a migration or was hand-edited.
+		// Skipping it is better than indexing past the end.
+		if len(parts) != len(fields) {
+			continue
+		}
+		for i, f := range fields {
+			// Empty means "unknown" for this product, not a value to offer:
+			// a Display has no chip, and a third of tiles omit memory.
+			if parts[i] != "" {
+				seen[f][parts[i]] = true
+			}
+		}
+	}
+
+	out := make(map[string][]string, len(fields))
+	for _, f := range fields {
+		vals := make([]string, 0, len(seen[f]))
+		for v := range seen[f] {
+			vals = append(vals, v)
+		}
+		sortValues(vals)
+		out[f] = vals
+	}
+	return out, nil
+}
+
+// sortValues orders a field's values by size where they have one, falling back
+// to alphabetical.
+//
+// Plain lexicographic order puts "1tb" before "256gb" and "13inch" after
+// "128gb", which reads as wrong in a list whose whole purpose is to be scanned
+// by someone choosing a value. Sizes are compared in bytes so tb and gb
+// interleave correctly.
+func sortValues(vals []string) {
+	sort.Slice(vals, func(i, j int) bool {
+		a, aok := sizeOf(vals[i])
+		b, bok := sizeOf(vals[j])
+		if aok && bok && a != b {
+			return a < b
+		}
+		if aok != bok {
+			return aok
+		}
+		return vals[i] < vals[j]
+	})
+}
+
+// sizeOf reads the leading number of a value like "24gb", "1tb" or "14inch",
+// scaled so units compare against each other. The bool reports whether the
+// value had a recognisable size at all — "macbookpro" does not.
+func sizeOf(v string) (float64, bool) {
+	for _, unit := range []struct {
+		suffix string
+		scale  float64
+	}{{"tb", 1024}, {"gb", 1}, {"inch", 1}} {
+		num, ok := strings.CutSuffix(v, unit.suffix)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseFloat(num, 64)
+		if err != nil {
+			return 0, false
+		}
+		return n * unit.scale, true
+	}
+	return 0, false
 }
 
 // ErrNotFound reports that no listing has the requested part number. It is a

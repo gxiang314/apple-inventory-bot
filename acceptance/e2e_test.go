@@ -698,6 +698,67 @@ func TestWithTooLittleHistoryTheMessageMakesNoHistoricalClaim(t *testing.T) {
 	}
 }
 
+func TestTheChipCanBeFilteredOnEvenThoughAppleDoesNotPublishIt(t *testing.T) {
+	// The chip is not one of Apple's grid attributes — it exists only inside the
+	// localized title, where the tokens are joined by non-breaking spaces. This
+	// walks the whole path: parse the title, store the chip, filter on it.
+	srv := httptest.NewServer(gridHandler(t))
+	defer srv.Close()
+
+	t.Run("a rule naming the chip matches only that chip", func(t *testing.T) {
+		// Given the capture holds both an M4 iMac and an M4 Pro MacBook Pro,
+		// and the user wants the M4 Pro machine specifically
+		world := newWorld(t, srv.URL, config.Rule{
+			Name: "m4pro-only",
+			CPU:  []string{"m4pro"},
+		})
+
+		// When a scrape cycle runs
+		world.runOnce(t)
+
+		// Then the M4 Pro is alerted on
+		if block := world.blockFor("NT$73,600"); block == "" {
+			t.Errorf("the M4 Pro machine was not matched by cpu=m4pro:\n%s", world.joined())
+		}
+		// And the plain M4 is not: "m4" must not match "m4pro" as a prefix
+		if block := world.blockFor("NT$42,200"); block != "" {
+			t.Errorf("cpu=m4pro also matched the plain M4 machine:\n%s", block)
+		}
+	})
+
+	t.Run("the chip is part of the price-history bucket", func(t *testing.T) {
+		// Given a rule broad enough to catch several machines
+		world := newWorld(t, srv.URL, config.Rule{Name: "all", Expect: 100000, Over: 100})
+
+		// When a cycle runs
+		world.runOnce(t)
+
+		// Then an M4 Pro's history key carries its chip, so it is never averaged
+		// against a differently-chipped machine of the same size and memory
+		l, err := world.store.Get(context.Background(), "FX2T3TA/A")
+		if err != nil {
+			t.Fatalf("get listing: %v", err)
+		}
+		if !strings.Contains(l.SpecKey, "m4pro") {
+			t.Errorf("spec key %q does not carry the chip", l.SpecKey)
+		}
+	})
+
+	t.Run("a Display has no chip and is not excluded by having none", func(t *testing.T) {
+		// Given a rule that constrains nothing
+		world := newWorld(t, srv.URL, config.Rule{Name: "any", Expect: 100000, Over: 100})
+
+		// When a cycle runs
+		world.runOnce(t)
+
+		// Then the Studio Display is still matched: an absent chip is "unknown",
+		// and an unconstrained rule constrains nothing
+		if block := world.blockFor("NT$53,290"); block == "" {
+			t.Errorf("the Display was dropped despite no cpu constraint:\n%s", world.joined())
+		}
+	})
+}
+
 func TestMemoryMissingFromTheGridIsFilledInBeforeRulesAreApplied(t *testing.T) {
 	// Given a grid tile that omits its memory size — Apple leaves tsMemorySize
 	// off roughly a third of tiles — but whose product page states it

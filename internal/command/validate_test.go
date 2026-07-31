@@ -3,6 +3,8 @@ package command
 import (
 	"strings"
 	"testing"
+
+	"github.com/gxiang314/apple-inventory-bot/internal/config"
 )
 
 func TestParseRejectsNonRealNumbers(t *testing.T) {
@@ -195,6 +197,56 @@ func TestParseEnforcesElementCountCapAtTheBoundary(t *testing.T) {
 				t.Fatalf("%s with %d elements was rejected (%v), want acceptance", tc.field, tc.count, err)
 			}
 		})
+	}
+}
+
+func TestSingleValuedFieldsRejectCommas(t *testing.T) {
+	t.Run("a comma in model or screen is refused", func(t *testing.T) {
+		// Given model and screen are matched exactly, a comma cannot mean "or":
+		// it would be stored verbatim as one value no product ever has, leaving
+		// a rule that looks deliberate and silently matches nothing forever.
+		for _, field := range []string{"model", "screen"} {
+			var r config.Rule
+			err := applyFields(&r, map[string]string{field: "a,b"})
+			if err == nil {
+				t.Errorf("%s=a,b was accepted, want a rejection", field)
+				continue
+			}
+			// And the error points at the fields that do take lists, because
+			// wanting "either" is a reasonable thing to want
+			if !strings.Contains(err.Error(), "cpu") {
+				t.Errorf("%s rejection does not mention which fields take lists: %v", field, err)
+			}
+		}
+	})
+
+	t.Run("list fields still accept commas", func(t *testing.T) {
+		// Given cpu, mem, disk and keywords are any-of lists
+		for _, field := range []string{"cpu", "mem", "disk", "keywords"} {
+			var r config.Rule
+			if err := applyFields(&r, map[string]string{field: "a,b"}); err != nil {
+				t.Errorf("%s=a,b was rejected (%v), want acceptance", field, err)
+			}
+		}
+	})
+}
+
+func TestCPUNormalization(t *testing.T) {
+	// Given the parser stores "Apple M4 Pro 晶片" as "m4pro", a user typing the
+	// chip the way Apple writes it must reach the same value — otherwise the
+	// rule validates and never fires.
+	var r config.Rule
+	if err := applyFields(&r, map[string]string{"cpu": "M4 Pro, M4 Max"}); err != nil {
+		t.Fatalf("applyFields: %v", err)
+	}
+	want := []string{"m4pro", "m4max"}
+	if len(r.CPU) != len(want) {
+		t.Fatalf("got CPU %v, want %v", r.CPU, want)
+	}
+	for i, w := range want {
+		if r.CPU[i] != w {
+			t.Errorf("CPU[%d] = %q, want %q", i, r.CPU[i], w)
+		}
 	}
 }
 

@@ -114,7 +114,17 @@ func run(log *slog.Logger) error {
 	// every registered route and a startup banner to stdout.
 	gin.SetMode(gin.ReleaseMode)
 
-	h, err := webhook.FromEnv(&command.Executor{Store: st, Seed: cfg.Watch}, tg, log)
+	// MaxAge is the cron interval, so /now's idea of "current" tracks how often
+	// this deployment actually checks rather than a number hardcoded here.
+	exec := &command.Executor{
+		Store:   st,
+		Seed:    cfg.Watch,
+		Refresh: r,
+		MaxAge:  runner.CronInterval(env("CRON_EXPR", defaultCronExpr), time.Now()),
+		Now:     time.Now,
+	}
+
+	h, err := webhook.FromEnv(exec, tg, log)
 	if err != nil {
 		return err
 	}
@@ -186,8 +196,9 @@ func run(log *slog.Logger) error {
 // startCron schedules the scrape. An unparsable CRON_EXPR falls back to the
 // default rather than exiting: a typo in a knob should not take the bot down.
 func startCron(ctx context.Context, r *runner.Runner, log *slog.Logger) *cron.Cron {
-	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-	sched := cron.New(cron.WithParser(parser))
+	// The same parser /now measures the interval with, so the two cannot
+	// disagree about what a valid expression means.
+	sched := cron.New(cron.WithParser(runner.CronParser))
 
 	tick := func() {
 		if err := r.RunOnce(ctx); err != nil {

@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -25,7 +26,7 @@ const (
 func checkName(s string) (string, error) {
 	name := strings.TrimSpace(s)
 	if name == "" {
-		return "", fmt.Errorf("rule name is empty: expected a name identifying the rule")
+		return "", errors.New("rule name is empty: expected a name identifying the rule")
 	}
 	if err := checkControl("name", name); err != nil {
 		return "", err

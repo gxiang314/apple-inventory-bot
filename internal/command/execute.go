@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -222,12 +223,10 @@ func (e *Executor) live(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	age := e.clock().Sub(scrapedAt)
-	// A clock that moved backwards, or a scrape recorded a moment ahead of it,
-	// would otherwise render as a negative age.
-	if age < 0 {
-		age = 0
-	}
+	age := max(
+		// A clock that moved backwards, or a scrape recorded a moment ahead of it,
+		// would otherwise render as a negative age.
+		e.clock().Sub(scrapedAt), 0)
 
 	items := make([]chat.LiveItem, 0, len(listings))
 	for _, l := range listings {
@@ -246,10 +245,7 @@ func (e *Executor) live(ctx context.Context) (string, error) {
 		if prev, moved, err := e.Store.PreviousPrice(ctx, l.PartNumber, l.Price); err == nil && moved {
 			it.Moved = true
 			it.WasPrice = prev.From
-			it.Changed = e.clock().Sub(prev.At)
-			if it.Changed < 0 {
-				it.Changed = 0
-			}
+			it.Changed = max(e.clock().Sub(prev.At), 0)
 		}
 		items = append(items, it)
 	}
@@ -307,19 +303,19 @@ func (e *Executor) fields(ctx context.Context) (string, error) {
 
 	var b strings.Builder
 	b.WriteString("Values currently in stock:\n\n")
-	var any bool
+	var shown bool
 	for _, f := range fieldOrder {
 		if len(vals[f]) == 0 {
 			continue
 		}
-		any = true
+		shown = true
 		mark := " (one only)"
 		if multiValued[f] {
 			mark = " (comma-separated, any-of)"
 		}
 		fmt.Fprintf(&b, "%s%s\n  %s\n", f, mark, strings.Join(vals[f], ", "))
 	}
-	if !any {
+	if !shown {
 		// A fresh install has not scraped yet, which is precisely when someone
 		// runs this. Saying so beats printing an empty list that reads as "no
 		// filters exist".
@@ -356,12 +352,7 @@ func (e *Executor) unmatched(ctx context.Context, r config.Rule) []string {
 	}
 
 	has := func(field, v string) bool {
-		for _, known := range vals[field] {
-			if known == v {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(vals[field], v)
 	}
 
 	var out []string
@@ -369,8 +360,11 @@ func (e *Executor) unmatched(ctx context.Context, r config.Rule) []string {
 		name string
 		vals []string
 	}{
-		{"model", single(r.Model)}, {"screen", single(r.Screen)},
-		{"cpu", r.CPU}, {"mem", r.Mem}, {"disk", r.Disk},
+		{"model", single(r.Model)},
+		{"screen", single(r.Screen)},
+		{"cpu", r.CPU},
+		{"mem", r.Mem},
+		{"disk", r.Disk},
 	} {
 		for _, v := range f.vals {
 			if !has(f.name, v) {

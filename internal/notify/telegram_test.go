@@ -41,7 +41,6 @@ func TestSend(t *testing.T) {
 
 		// When sending a message
 		err := newTestTelegram(srv.URL).Send(context.Background(), "hello")
-
 		// Then it succeeds and hits sendMessage with the documented parameters
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -216,7 +215,6 @@ func TestRegisterWebhook(t *testing.T) {
 		// When registering a webhook URL
 		err := newTestTelegram(srv.URL).RegisterWebhook(context.Background(), discardLog,
 			"https://example.com/webhook/telegram", "s3cret")
-
 		// Then it succeeds and hits setWebhook with the documented parameters
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -247,7 +245,6 @@ func TestRegisterWebhook(t *testing.T) {
 		for _, hookURL := range []string{"", "   "} {
 			// When registering with no URL configured
 			err := newTestTelegram(srv.URL).RegisterWebhook(context.Background(), discardLog, hookURL, "s3cret")
-
 			// Then registration is skipped silently
 			if err != nil {
 				t.Errorf("hookURL %q: unexpected error: %v", hookURL, err)

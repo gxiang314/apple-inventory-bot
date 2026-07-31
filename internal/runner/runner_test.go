@@ -181,14 +181,16 @@ func TestRunOnceParseFailures(t *testing.T) {
 		},
 		{
 			name: "a success resets the counter so the next two failures stay quiet",
-			// fail, fail, succeed, fail, fail
+			// fail, succeed, fail, fail
 			errs:       []error{apple.ErrNoGrid, apple.ErrNoGrid, nil, apple.ErrNoGrid, apple.ErrNoGrid},
 			wantAlerts: 0,
 		},
 		{
 			name: "after a reset the alert fires again on a fresh third failure",
-			errs: []error{apple.ErrNoGrid, apple.ErrNoGrid, apple.ErrNoGrid, nil,
-				apple.ErrNoGrid, apple.ErrNoGrid, apple.ErrNoGrid},
+			errs: []error{
+				apple.ErrNoGrid, apple.ErrNoGrid, apple.ErrNoGrid, nil,
+				apple.ErrNoGrid, apple.ErrNoGrid, apple.ErrNoGrid,
+			},
 			wantAlerts: 2,
 		},
 	}
@@ -410,7 +412,9 @@ func TestDelistNotificationOnlyForDeals(t *testing.T) {
 			present := all[:3]
 			f := &fakeFetcher{calls: []fetchResult{
 				{products: all},
-				{products: present}, {products: present}, {products: present},
+				{products: present},
+				{products: present},
+				{products: present},
 			}}
 			n := &fakeNotifier{}
 			r, _, clock := newRunner(t, f, n, []config.Rule{watchRule()})
@@ -487,7 +491,9 @@ func TestRelistedProductIsNotifiedAgain(t *testing.T) {
 	present := all[:3]
 	f := &fakeFetcher{calls: []fetchResult{
 		{products: all},
-		{products: present}, {products: present}, {products: present},
+		{products: present},
+		{products: present},
+		{products: present},
 		// When Apple puts it back on the grid
 		{products: all},
 	}}

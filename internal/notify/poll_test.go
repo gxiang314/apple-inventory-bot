@@ -18,12 +18,11 @@ import (
 // pollFixture is a fake Bot API that answers getUpdates from a script, one
 // batch per call, then blocks so the loop has nothing more to do.
 type pollFixture struct {
-	mu       sync.Mutex
-	batches  [][]string // raw update JSON, one batch per getUpdates call
-	calls    int
-	offsets  []string // the offset each getUpdates call asked for
-	deleted  bool     // whether deleteWebhook was called
-	released chan struct{}
+	mu      sync.Mutex
+	batches [][]string // raw update JSON, one batch per getUpdates call
+	calls   int
+	offsets []string // the offset each getUpdates call asked for
+	deleted bool     // whether deleteWebhook was called
 }
 
 func (f *pollFixture) handler() http.HandlerFunc {
@@ -219,8 +218,10 @@ func TestPoll(t *testing.T) {
 		// same batch, and every command in it runs again on every pass.
 		f := &pollFixture{batches: [][]string{
 			{},
-			{`{"update_id":"not-a-number","message":{"from":{"id":7},"text":"/watch clear"}}`,
-				msgUpdate(9, "/status")},
+			{
+				`{"update_id":"not-a-number","message":{"from":{"id":7},"text":"/watch clear"}}`,
+				msgUpdate(9, "/status"),
+			},
 		}}
 
 		// When polling runs
@@ -266,8 +267,10 @@ func TestPoll(t *testing.T) {
 		f := &pollFixture{batches: [][]string{
 			{},
 			{msgUpdate(7, "/watch clear")},
-			{`{"update_id":9223372036854775807,"message":{"from":{"id":7},"text":"x"}}`,
-				msgUpdate(7, "/watch clear")},
+			{
+				`{"update_id":9223372036854775807,"message":{"from":{"id":7},"text":"x"}}`,
+				msgUpdate(7, "/watch clear"),
+			},
 		}}
 
 		// When polling runs

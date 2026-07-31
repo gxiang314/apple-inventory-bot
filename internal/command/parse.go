@@ -7,7 +7,9 @@
 package command
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gxiang314/apple-inventory-bot/internal/config"
@@ -49,12 +51,7 @@ var fieldNames = []string{"name", "model", "cpu", "screen", "mem", "disk", "keyw
 var multiValued = map[string]bool{"cpu": true, "mem": true, "disk": true, "keywords": true}
 
 func knownField(k string) bool {
-	for _, f := range fieldNames {
-		if f == k {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(fieldNames, k)
 }
 
 // Parse turns one chat message into a command.
@@ -77,7 +74,7 @@ func Parse(text string) (Cmd, error) {
 
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return Cmd{}, fmt.Errorf("empty message: expected a command such as /help")
+		return Cmd{}, errors.New("empty message: expected a command such as /help")
 	}
 
 	head := fields[0]
@@ -106,7 +103,7 @@ func Parse(text string) (Cmd, error) {
 
 func parseWatch(args []string) (Cmd, error) {
 	if len(args) == 0 {
-		return Cmd{}, fmt.Errorf("/watch needs a subcommand: expected list, fields, add, rm, set, seed or clear")
+		return Cmd{}, errors.New("/watch needs a subcommand: expected list, fields, add, rm, set, seed or clear")
 	}
 	sub, rest := args[0], args[1:]
 
@@ -143,7 +140,7 @@ func parseSeed(rest []string) (Cmd, error) {
 
 func parseRemove(rest []string) (Cmd, error) {
 	if len(rest) != 1 {
-		return Cmd{}, fmt.Errorf("/watch rm needs exactly one rule name: expected /watch rm <name>")
+		return Cmd{}, errors.New("/watch rm needs exactly one rule name: expected /watch rm <name>")
 	}
 	name, err := checkName(rest[0])
 	if err != nil {
@@ -159,7 +156,7 @@ func parseAdd(rest []string) (Cmd, error) {
 	}
 	raw, ok := kv["name"]
 	if !ok {
-		return Cmd{}, fmt.Errorf("/watch add needs a name: expected name=<name>")
+		return Cmd{}, errors.New("/watch add needs a name: expected name=<name>")
 	}
 	name, err := checkName(raw)
 	if err != nil {
@@ -175,13 +172,13 @@ func parseAdd(rest []string) (Cmd, error) {
 
 func parseSet(rest []string) (Cmd, error) {
 	if len(rest) == 0 {
-		return Cmd{}, fmt.Errorf("/watch set needs a rule name: expected /watch set <name> <field>=<value>")
+		return Cmd{}, errors.New("/watch set needs a rule name: expected /watch set <name> <field>=<value>")
 	}
 	// A first token that is itself a field assignment means the user omitted the
 	// name ("/watch set expect=1"). Taking it as the name would create a rule
 	// called "expect=1" rather than reporting the mistake.
 	if k, _, ok := strings.Cut(rest[0], "="); ok && knownField(k) {
-		return Cmd{}, fmt.Errorf("/watch set is missing the rule name: name is empty, expected /watch set <name> <field>=<value>")
+		return Cmd{}, errors.New("/watch set is missing the rule name: name is empty, expected /watch set <name> <field>=<value>")
 	}
 	name, err := checkName(rest[0])
 	if err != nil {

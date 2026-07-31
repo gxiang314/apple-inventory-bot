@@ -35,7 +35,6 @@ watch:
 
 	// When it is loaded
 	cfg, err := Load(path)
-
 	// Then it parses without error and every field round-trips
 	if err != nil {
 		t.Fatalf("Load returned error: %v", err)
@@ -349,7 +348,6 @@ func TestLoadOrEmpty(t *testing.T) {
 
 		// When the startup loader runs
 		cfg, missing, err := LoadOrEmpty(path)
-
 		// Then it does not crash-loop: same result as an empty file
 		if err != nil {
 			t.Fatalf("a missing watch.yml must not be fatal, got: %v", err)

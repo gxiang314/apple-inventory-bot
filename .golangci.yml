@@ -1,0 +1,215 @@
+# golangci-lint configuration.
+#
+# Strategy borrowed from Traefik: enable everything, then disable what does not
+# earn its place. The default-deny alternative silently misses new linters as
+# they are added; this way a new check shows up as a failure to judge, which is
+# the direction that finds bugs.
+#
+# The disables below are grouped by WHY, because "we turned this off" without a
+# reason is how a linter list rots into cargo cult.
+version: "2"
+
+linters:
+  default: all
+
+  disable:
+    # --- Style opinions this codebase deliberately does not share -----------
+    # Whitespace and line-break rules. gofmt already settles formatting, and
+    # these three disagree with it about blank lines around blocks.
+    - wsl
+    - wsl_v5
+    - nlreturn
+    - whitespace
+    # Line length. The comments here explain non-obvious behaviour and often
+    # quote Apple's markup or an error string; wrapping those to 120 columns
+    # hurts more than it helps.
+    - lll
+    - funlen
+    - godot
+    # Naming length rules. "r", "p", "tx" are idiomatic Go receivers and the
+    # standard library reads the same way.
+    - varnamelen
+    # Every struct literal must set every field. The config and rule types
+    # rely on zero values meaning "unset", which is the documented behaviour.
+    - exhaustruct
+    # Complexity metrics. RunOnce and Matches are branchy because the domain
+    # is: each branch is a distrust-the-input guard with a comment saying why.
+    # Splitting them to satisfy a number would scatter the guards.
+    - cyclop
+    - gocognit
+    - gocyclo
+    - maintidx
+    - nestif
+    # Declaration ordering inside a file.
+    - funcorder
+    # Magic numbers. The thresholds that matter are already named constants;
+    # what is left is HTTP statuses and test fixtures.
+    - mnd
+
+    # --- Wrong for this project's shape ------------------------------------
+    # Package-level state. Used only for a handful of compiled regexps and
+    # lookup tables, which are the legitimate case.
+    - gochecknoglobals
+    - gochecknoinits
+    # Sentinel-error and wrapping dogma. The codebase does wrap errors with
+    # %w where a caller distinguishes them (ErrNoGrid, ErrNotFound); demanding
+    # it everywhere turns one-line store methods into three.
+    - err113
+    - wrapcheck
+    - nonamedreturns
+    - noinlineerr
+    # Import restrictions with no list configured is noise; there is no
+    # dependency policy to enforce on a project with this few dependencies.
+    - depguard
+    # String constants. Flags repeated test fixture strings, not real problems.
+    - goconst
+    # Interface returns. Renderer and the runner's narrow interfaces are
+    # deliberate seams.
+    - ireturn
+    # Localisation checks: this bot deliberately handles zh-TW strings from
+    # Apple, which is what gosmopolitan flags.
+    - gosmopolitan
+    # JSON tag casing. These structs decode Telegram's wire format, where the
+    # field names are snake_case because Telegram says so — renaming them to
+    # satisfy a convention would simply stop the messages decoding.
+    - tagliatelle
+    # Requires every switch over a typed enum to list every constant. The
+    # switches here handle the bands that carry meaning and fall through for
+    # the rest, which is the documented behaviour rather than an oversight.
+    - exhaustive
+
+    # --- Test-suite conventions we already made a call on -------------------
+    # Tests live in the same package on purpose: they exercise unexported
+    # helpers (parseCPU, applyFields, specStorage). acceptance/ is the
+    # black-box tier.
+    - testpackage
+    # t.Parallel() everywhere. These tests share in-memory SQLite handles
+    # keyed by test name; running them in parallel is not free to add.
+    - paralleltest
+    - tparallel
+
+  settings:
+    revive:
+      rules:
+        # Go's default rule set, minus three that do not fit here.
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: superfluous-else
+        - name: time-naming
+        - name: unreachable-code
+        - name: var-declaration
+        - name: var-naming
+        # Deliberately absent:
+        #   exported          — Kind and Band are iota blocks whose members are
+        #                       self-describing (KindList, BandDeal); a doc
+        #                       comment per constant would restate the name.
+        #   redefines-builtin-id — "max" as a local helper predates Go 1.21's
+        #                       builtin and reads correctly at every use site.
+        #   unused-parameter  — httptest handlers must match http.HandlerFunc
+        #                       whether or not they read the request.
+
+  exclusions:
+    rules:
+      # Tests may ignore what production must handle. A deferred Close on an
+      # in-memory database, or a seeding helper whose failure would surface as
+      # the very next assertion, does not need its error threaded through.
+      - path: (_test\.go|^acceptance/)
+        linters:
+          - errcheck
+          - gosec # G104 here is errcheck by another name
+          - noctx
+          - bodyclose
+          - contextcheck
+          - nilerr # filepath.Walk skipping unreadable entries is correct
+          - prealloc
+          - intrange
+          - gocritic
+          - modernize
+          # A failed type assertion in a test panics, which fails the test with
+          # a stack trace — the outcome an explicit check would produce anyway.
+          - forcetypeassert
+          # Scenario helpers assert on the world rather than wrapping t, so a
+          # t.Helper() on each would only move line numbers around.
+          - thelper
+          # Helpers that today take one value are still parameterised for the
+          # next scenario that needs a different one.
+          - unparam
+          - embeddedstructfieldcheck
+          - predeclared
+          - revive
+          - sloglint
+
+      # Execute returns a user's mistake as a REPLY with a nil error, by
+      # design: "you typed a bad rule" is the answer they asked for, not a
+      # fault of the bot, and only a database failure is a Go error. nilerr
+      # reads that deliberate contract as a swallowed error.
+      - path: internal/command/execute\.go
+        linters:
+          - nilerr
+
+      # The watch.yml path comes from WATCH_CONFIG, an operator-set environment
+      # variable on a single-tenant self-hosted bot. Reading a file the
+      # operator named is the feature.
+      - path: internal/config/config\.go
+        text: "G304"
+        linters:
+          - gosec
+
+      # Cleanup on an error path, where the error already being returned is the
+      # one worth reporting. A failure to close a body we are discarding cannot
+      # be acted on, and surfacing it would mask the real cause.
+      - text: "Error return value of `(resp\\.Body|f)\\.Close` is not checked"
+        linters:
+          - errcheck
+      - path: (internal/apple/client\.go|internal/store/store\.go)
+        text: "G104"
+        linters:
+          - gosec
+
+      # Shutdown paths. main defers st.Close as the process exits and
+      # closeDB runs inside store.Open's own failure handling; in both the
+      # process is already on its way down with nothing left to inform.
+      - path: (cmd/bot/main\.go|internal/store/store\.go)
+        text: "Error return value"
+        linters:
+          - errcheck
+          - gosec
+
+      # An unset TELEGRAM_OWNER_ID is not an error: it means "commands are
+      # switched off", a supported configuration that the startup log states
+      # plainly. (nil, nil) is the documented signal for it.
+      - path: internal/webhook/env\.go
+        linters:
+          - nilnil
+
+      # "max" as a parameter name predates Go 1.21's builtin. Renaming it in
+      # signatures like truncate(s string, max int) would read worse than the
+      # shadowing it is warning about.
+      - text: "max has same name as predeclared identifier"
+        linters:
+          - predeclared
+
+formatters:
+  enable:
+    # gofumpt is gofmt plus the stricter rules gofmt chose not to enforce.
+    # A superset, so nothing it does conflicts with the toolchain default.
+    - gofumpt
+    - goimports
+
+issues:
+  # Report everything rather than the default 3-per-linter sample: a capped
+  # list looks clean while hiding the rest, which is how a lint gate quietly
+  # stops meaning anything.
+  max-issues-per-linter: 0
+  max-same-issues: 0

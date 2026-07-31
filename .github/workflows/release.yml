@@ -38,22 +38,22 @@ jobs:
           go-version: "1.25"
           cache: true
 
-      - name: Vet
-        run: go vet ./...
+      # Pinned to the Makefile's version so a tag builds against the same rules
+      # the author ran locally.
+      - name: Lint
+        uses: golangci/golangci-lint-action@0a35821d5c230e903fcfe077583637dea1b27b47 # v9.0.0
+        with:
+          version: v2.12.2
+
+      - name: Lint the tagged tiers
+        run: |
+          golangci-lint run --build-tags=e2e ./...
+          golangci-lint run --build-tags=live ./...
 
       # Only reachable vulnerabilities fail the gate; module-level advisories
       # for code we never call (e.g. x/crypto/openpgp) do not block a release.
       - name: Govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-
-      - name: Gofmt
-        run: |
-          unformatted=$(gofmt -l cmd/ internal/ acceptance/)
-          if [ -n "$unformatted" ]; then
-            echo "These files need gofmt:"
-            echo "$unformatted"
-            exit 1
-          fi
 
       # Same gating order as the PR workflow: unit first, then e2e.
       - name: Unit tests

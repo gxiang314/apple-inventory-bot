@@ -1,6 +1,7 @@
 package match
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/gxiang314/apple-inventory-bot/internal/apple"
@@ -41,12 +42,7 @@ func anyOf(value string, allowed []string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	for _, a := range allowed {
-		if value == a {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowed, value)
 }
 
 // Classify places a price in a band relative to the rule's Expect and returns

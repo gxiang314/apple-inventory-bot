@@ -197,7 +197,7 @@ func TestRendererInterfaceIsSatisfied(t *testing.T) {
 	t.Run("both renderers implement Renderer", func(t *testing.T) {
 		// Given the two shipped renderers
 		// When they are used through the interface
-		var rs = []Renderer{TelegramRenderer{}, PlainRenderer{}}
+		rs := []Renderer{TelegramRenderer{}, PlainRenderer{}}
 		// Then every one of them renders a non-empty listing
 		for _, r := range rs {
 			if r.Listed(fullProduct(), match.Verdict{Rule: "r"}) == "" {

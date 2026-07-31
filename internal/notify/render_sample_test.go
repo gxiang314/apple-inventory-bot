@@ -25,10 +25,14 @@ func TestRenderSamples(t *testing.T) {
 		name string
 		v    match.Verdict
 	}{
-		{"deal + lowest ever", match.Verdict{Rule: "mbp-14-48gb", Band: match.BandDeal, DiffPct: -12.5,
-			History: match.History{Samples: 7, Low: 19600, IsLowest: true}, Notify: true}},
-		{"deal + not lowest", match.Verdict{Rule: "mbp-14-48gb", Band: match.BandDeal, DiffPct: -8,
-			History: match.History{Samples: 7, Low: 18900, IsLowest: false}, Notify: true}},
+		{"deal + lowest ever", match.Verdict{
+			Rule: "mbp-14-48gb", Band: match.BandDeal, DiffPct: -12.5,
+			History: match.History{Samples: 7, Low: 19600, IsLowest: true}, Notify: true,
+		}},
+		{"deal + not lowest", match.Verdict{
+			Rule: "mbp-14-48gb", Band: match.BandDeal, DiffPct: -8,
+			History: match.History{Samples: 7, Low: 18900, IsLowest: false}, Notify: true,
+		}},
 		{"normal + no history", match.Verdict{Rule: "any-mbp", Band: match.BandNormal, DiffPct: 2, Notify: true}},
 		{"unknown band + no history", match.Verdict{Rule: "watchlist", Band: match.BandUnknown, Notify: true}},
 	}

@@ -297,7 +297,7 @@ func (h *Handler) authorize(u Update) bool {
 // answer the owner asked for. Only a store failure is logged as an error; the
 // caller has already answered the transport by the time this runs.
 func (h *Handler) run(ctx context.Context, text string) {
-	reply := ""
+	var reply string
 	cmd, err := command.Parse(text)
 	switch {
 	case err != nil:

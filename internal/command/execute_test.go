@@ -344,7 +344,7 @@ func TestListIsStablyOrdered(t *testing.T) {
 		t.Errorf("list order is unstable:\nfirst:  %q\nsecond: %q", first, second)
 	}
 	ai, mi, zi := strings.Index(first, "alpha"), strings.Index(first, "mike"), strings.Index(first, "zulu")
-	if !(ai < mi && mi < zi) {
+	if ai >= mi || mi >= zi {
 		t.Errorf("rules are not in name order: alpha@%d mike@%d zulu@%d in %q", ai, mi, zi, first)
 	}
 }

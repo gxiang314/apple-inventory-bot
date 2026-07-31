@@ -18,14 +18,22 @@ func TestCapsAreWhereTheyWereAgreed(t *testing.T) {
 		want int
 		why  string
 	}{
-		{"MaxRules", MaxRules, 100,
-			"rules are scanned per product on every cron tick"},
-		{"MaxElements", MaxElements, 20,
-			"mem/disk/keywords are scanned per rule per product"},
-		{"MaxNameLen", MaxNameLen, 64,
-			"names are echoed into every alert, against Telegram's 4096-char limit"},
-		{"MaxValueLen", MaxValueLen, 32,
-			"filter values are compared per product"},
+		{
+			"MaxRules", MaxRules, 100,
+			"rules are scanned per product on every cron tick",
+		},
+		{
+			"MaxElements", MaxElements, 20,
+			"mem/disk/keywords are scanned per rule per product",
+		},
+		{
+			"MaxNameLen", MaxNameLen, 64,
+			"names are echoed into every alert, against Telegram's 4096-char limit",
+		},
+		{
+			"MaxValueLen", MaxValueLen, 32,
+			"filter values are compared per product",
+		},
 	}
 
 	for _, tt := range tests {

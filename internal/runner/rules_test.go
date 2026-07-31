@@ -90,8 +90,11 @@ func TestFailingRuleSourceSkipsTheCycleWithoutDelisting(t *testing.T) {
 
 	f := &fakeFetcher{calls: []fetchResult{
 		{products: full},
-		{products: shrunk}, {products: shrunk}, {products: shrunk},
-		{products: shrunk}, {products: shrunk},
+		{products: shrunk},
+		{products: shrunk},
+		{products: shrunk},
+		{products: shrunk},
+		{products: shrunk},
 	}}
 	n := &fakeNotifier{}
 	r, st, clock := newRunner(t, f, n, []config.Rule{watchRule()})

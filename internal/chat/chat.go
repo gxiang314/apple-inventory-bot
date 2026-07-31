@@ -138,7 +138,7 @@ func bandLine(v match.Verdict) string {
 	case match.BandNormal:
 		return "Normal price"
 	case match.BandOver:
-		return fmt.Sprintf("Above expected by %s", formatPct(v.DiffPct))
+		return "Above expected by " + formatPct(v.DiffPct)
 	default:
 		return ""
 	}

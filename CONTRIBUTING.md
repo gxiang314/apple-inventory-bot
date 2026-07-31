@@ -4,11 +4,45 @@
 make test-unit    # fast, offline, no database files
 make test-e2e     # packages wired together against a saved page
 make test-live    # hits apple.com — proves the parser still understands the page
-make lint
+make lint         # golangci-lint, once per build tag
+make lint-fix     # apply what can be fixed mechanically
 make build
 
 make release-check  # everything above, as CI runs it
 ```
+
+## Linting
+
+`golangci-lint` with the config in [.golangci.yml](.golangci.yml). The strategy
+is enable-everything-then-disable, so a linter added upstream shows up as a
+failure to judge rather than passing unnoticed. Every disable carries the reason
+it was turned off — a list without those decays into cargo cult.
+
+`make lint` runs it once per build tag. A linter only sees the files its tag
+compiles, so the `e2e` and `live` tiers are invisible to a plain run.
+
+The version is pinned in the Makefile and in both workflows. An unpinned linter
+turns an upstream release into a red build on a commit that changed nothing.
+
+## Git hooks
+
+Optional, one-time:
+
+```sh
+make hooks   # points core.hooksPath at .githooks/
+```
+
+- **pre-commit** — formats and lints the staged Go files, then re-stages them.
+  Scoped to the packages you touched so it stays fast.
+- **pre-push** — unit and e2e tests, plus a compile check of the live tier.
+
+Both are escapable with `--no-verify`. A gate that cannot be bypassed gets
+uninstalled instead, and there are legitimate reasons to record a
+work-in-progress commit.
+
+The hooks live in the repo rather than `.git/hooks` so they are reviewable, but
+they only run after `make hooks` — cloning this repo should not silently install
+anything that executes on your machine.
 
 ## Testing tiers
 

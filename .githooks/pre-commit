@@ -1,0 +1,44 @@
+#!/bin/sh
+# Formats and lints what is about to be committed.
+#
+# Enable with `make hooks` (sets core.hooksPath). Bypass a single commit with
+# `git commit --no-verify` — there are legitimate reasons to record a
+# work-in-progress, and a hook that cannot be escaped gets uninstalled instead.
+#
+# Scope is the staged Go files, not the tree: a commit should be judged on what
+# it contains, and linting everything would block you on someone else's mess.
+set -eu
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
+[ -n "$staged" ] || exit 0
+
+GOBIN=$(go env GOPATH)/bin
+
+# Format first, then re-stage: gofumpt's changes belong in this commit rather
+# than dangling in the working tree as a surprise diff after it lands.
+if [ -x "$GOBIN/golangci-lint" ]; then
+	echo "$staged" | xargs "$GOBIN/golangci-lint" fmt >/dev/null 2>&1 || true
+else
+	echo "$staged" | xargs gofmt -w
+fi
+echo "$staged" | xargs git add
+
+# Vet the packages the staged files live in. Whole-repo linting belongs in
+# pre-push and CI; a commit hook that takes 30 seconds trains people to skip it.
+pkgs=$(echo "$staged" | xargs -n1 dirname | sort -u | sed 's|^|./|')
+
+# shellcheck disable=SC2086
+if ! go vet $pkgs; then
+	echo
+	echo "pre-commit: go vet failed. Fix it, or commit with --no-verify."
+	exit 1
+fi
+
+if [ -x "$GOBIN/golangci-lint" ]; then
+	# shellcheck disable=SC2086
+	if ! "$GOBIN/golangci-lint" run $pkgs; then
+		echo
+		echo "pre-commit: lint failed. Try 'make lint-fix', or commit with --no-verify."
+		exit 1
+	fi
+fi

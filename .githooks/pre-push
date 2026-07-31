@@ -1,0 +1,37 @@
+#!/bin/sh
+# Runs the offline test tiers before anything leaves the machine.
+#
+# Enable with `make hooks`. Bypass with `git push --no-verify`.
+#
+# Push rather than commit is the right gate for this: it is the first moment
+# the work becomes someone else's problem, and it is a step you take far less
+# often than committing, so a slower check is affordable here.
+#
+# The live tier is deliberately not run. It hits Apple's real store and fails
+# when they change their markup, which is a fact about Apple rather than about
+# the commit being pushed.
+set -eu
+
+echo "pre-push: unit tests"
+if ! go test ./... -count=1 -race; then
+	echo
+	echo "pre-push: unit tests failed. Push anyway with --no-verify if you meant to."
+	exit 1
+fi
+
+echo "pre-push: e2e tests"
+if ! go test -tags=e2e ./... -count=1; then
+	echo
+	echo "pre-push: e2e tests failed. Push anyway with --no-verify if you meant to."
+	exit 1
+fi
+
+# Compiled, not run, for the same reason CI does it: nothing else builds this
+# tag, so a refactor can break the scheduled watchdog while every other gate
+# stays green.
+echo "pre-push: live tier compiles"
+if ! go vet -tags=live ./...; then
+	echo
+	echo "pre-push: the live test tier no longer compiles."
+	exit 1
+fi

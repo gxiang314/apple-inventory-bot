@@ -7,6 +7,62 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-07-31
+
+### Added
+
+- **Filter on the chip.** Apple publishes no chip attribute on the refurb grid,
+  so "M4 Pro" was only expressible as a keyword substring of a localised title.
+  `cpu` is now a real any-of filter alongside `mem` and `disk`:
+  `cpu=m4pro,m4max` matches either.
+
+  The chip is read from the title using Apple's own naming grammar, so it covers
+  machines their filters cannot express — including the A-series MacBook Neo,
+  which an M-series list would have missed entirely.
+
+- **`/watch fields` — the values that are actually in stock.** Nothing told you
+  what a filter would accept: `/help` said `model=..` and the only real list
+  lived in a YAML comment. This reads the distinct values out of current stock,
+  so it cannot go stale the way a hand-maintained table does. Sizes read
+  smallest-first (`256gb, 512gb, 1tb`) rather than alphabetically.
+
+- **`/now` — what is on the store right now.** Alerts tell you when something
+  appears; this answers the other question, listing everything matching your
+  rules cheapest first, with any recent price move.
+
+  Every reply states how old it is, and re-checks the store first when the last
+  check is older than one `CRON_EXPR` interval — so `/now` means *now* whether
+  the bot checks every minute or every hour. Within that interval it answers
+  from the last check, so repeated use never hammers Apple. If Apple cannot be
+  reached, the reply is the last known answer with its true age rather than an
+  error: those machines really were listed then.
+
+  Price moves come from recorded history, not a guess. `↓ from NT$78,000
+  (2h ago)` means the bot saw both prices; a machine whose price never moved
+  shows no arrow at all.
+
+### Changed
+
+- A filter value that matches nothing in stock is now flagged when you set it.
+  `model=MacBook Pro` used to validate, store, and then never fire — silence
+  that looks identical to "nothing has appeared yet" for days. The rule is still
+  created, because watching for something not yet listed is the point of the
+  bot, but the reply says so.
+
+- A comma in `model` or `screen` is refused rather than stored. Those match
+  exactly, so `macbookpro,imac` is not "either" — it is one value no product
+  ever has. `/help` now states which fields take lists and which hold one value,
+  and that `keywords` is the odd one where every entry must match.
+
+- The price-history bucket includes the chip, so an M4 and an M4 Pro of the same
+  size and memory no longer share a bucket and report a band spanning both.
+  Existing history is migrated in place and preserved; older observations carry
+  no chip, so a spec's band rebuilds as its stock is seen again rather than
+  blending two different machines.
+
+- The README is a landing page again, with the reference material split into
+  `docs/configuration.md`, `docs/deployment.md` and `CONTRIBUTING.md`.
+
 ## [0.2.0] - 2026-07-30
 
 ### Added
@@ -131,7 +187,8 @@ change what it watches by messaging it.
   `14 inch` rather than `macbookpro`, `14inch`), so the file users were told to
   copy matched nothing while parsing and validating perfectly.
 
-[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/gxiang314/apple-inventory-bot/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gxiang314/apple-inventory-bot/releases/tag/v0.1.0

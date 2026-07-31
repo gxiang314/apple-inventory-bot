@@ -20,8 +20,8 @@ services:
     # (`id -u` / `id -g`), or chown ./data to match.
     user: '${PUID:-1000}:${PGID:-1000}'
     volumes:
-      # watch.yml and history.db both live here. On runtipi this is
-      # ${APP_DATA_DIR}/data — see README for the exact host path.
+      # watch.yml and history.db both live here. Under an app store that
+      # manages its own data directory, point this at that path instead.
       - ./data:/data
     # The webhook is a public JSON parser, so a parser bug runs in this
     # container: nothing here needs capabilities, privilege escalation, a

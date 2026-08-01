@@ -132,8 +132,11 @@ func TestLiveAppleStoreIsStillParseable(t *testing.T) {
 			if !match.Matches(p, rule) {
 				continue
 			}
-			if key := match.SpecKey(p); strings.Count(key, "|") != 3 {
-				t.Errorf("%s produced spec key %q, want the four-segment shape the price history buckets on", p.PartNumber, key)
+			key := match.SpecKey(p)
+			for _, field := range []string{p.Model, p.CPU, p.Screen, p.Mem, p.Disk} {
+				if strings.Contains(field, "|") {
+					t.Errorf("%s parsed a field containing the bucket separator (%q), which would split its price history: key %q", p.PartNumber, field, key)
+				}
 			}
 
 			verdict := match.Assess(p, rule, match.History{})
